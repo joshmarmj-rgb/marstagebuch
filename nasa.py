@@ -1,0 +1,215 @@
+"""Schritt 1: Fotos von Curiosity holen.
+
+Quelle ist der inoffizielle Rohbild-Feed der NASA (mars.nasa.gov). Geprüft am
+22.12.2026: Jeder Eintrag in "items" hat u. a. id, imageid, sol, instrument,
+https_url, is_thumbnail, date_taken, image_credit und extended.sample_type
+("thumbnail", "subframe" oder "full"). Eine Seite hat 100 Einträge, sortiert
+nach Marstag absteigend; Thumbnails machen oft die Mehrheit aus.
+"""
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+
+FEED_URL = "https://mars.nasa.gov/api/v1/raw_image_items/"
+
+ERLAUBTE_KAMERAS = ("MAST_LEFT", "MAST_RIGHT", "NAV_LEFT_B", "NAV_RIGHT_B", "MAHLI")
+KAMERA_NAMEN = {
+    "MAST_LEFT": "Mastcam links (Farbkamera am Mast)",
+    "MAST_RIGHT": "Mastcam rechts (Farbkamera am Mast)",
+    "NAV_LEFT_B": "Navigationskamera links (schwarz-weiß)",
+    "NAV_RIGHT_B": "Navigationskamera rechts (schwarz-weiß)",
+    "MAHLI": "MAHLI (Kamera am Roboterarm)",
+}
+
+MIN_BREITE = 800                    # Pixel
+MAX_BYTES = 8 * 1024 * 1024         # 8 MB
+# Das Foto landet vollständig in einem 9:16-Video; die Ränder werden gefüllt.
+# Darum sind alle gängigen Formate erlaubt, nur extreme Streifen nicht.
+MIN_VERHAELTNIS = 1 / 2             # Hochformat bis 1:2
+MAX_VERHAELTNIS = 2.2               # Querformat bis 2.2:1 (Navcam-Teilbilder sind 2:1)
+MARSTAGE = 3                        # die letzten drei Marstage
+MAX_KANDIDATEN = 8
+MAX_SEITEN = 12                     # höchstens 1200 Einträge je Lauf
+MAX_DOWNLOADS = 40                  # höchstens so viele Bilder je Lauf herunterladen
+
+
+@dataclass
+class Foto:
+    id: int
+    imageid: str
+    sol: int
+    kamera: str
+    url: str
+    aufgenommen: str
+    credit: str
+    breite: int = 0
+    hoehe: int = 0
+    groesse: int = 0
+    daten: bytes = field(default=b"", repr=False)
+
+    @property
+    def kamera_name(self) -> str:
+        return KAMERA_NAMEN.get(self.kamera, self.kamera)
+
+    def kurz(self) -> str:
+        return f"Marstag {self.sol}, {self.kamera_name}, {self.breite}×{self.hoehe} Pixel"
+
+
+class KeineFotos(Exception):
+    """Kein brauchbares Foto gefunden."""
+
+
+# ------------------------------------------------------------------ Bilddatei
+_SOF_MARKER = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+
+
+def jpeg_masse(daten: bytes) -> tuple[int, int] | None:
+    """Liest Breite und Höhe direkt aus der JPEG-Datei (ohne Zusatzpaket).
+
+    Gibt None zurück, wenn die Datei kein JPEG ist oder kein Bildkopf gefunden wird.
+    """
+    if len(daten) < 4 or daten[:2] != b"\xff\xd8":
+        return None
+    pos = 2
+    while pos + 4 <= len(daten):
+        if daten[pos] != 0xFF:
+            return None
+        marker = daten[pos + 1]
+        if marker == 0xFF:              # Füllbyte
+            pos += 1
+            continue
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:   # Marker ohne Länge
+            pos += 2
+            continue
+        if marker == 0xD9 or marker == 0xDA:                   # Ende bzw. Bilddaten
+            return None
+        if pos + 4 > len(daten):
+            return None
+        laenge = struct.unpack(">H", daten[pos + 2:pos + 4])[0]
+        if marker in _SOF_MARKER:
+            if pos + 9 > len(daten):
+                return None
+            hoehe, breite = struct.unpack(">HH", daten[pos + 5:pos + 9])
+            return breite, hoehe
+        pos += 2 + laenge
+    return None
+
+
+def pruefe_bild(daten: bytes, inhaltstyp: str = "") -> str | None:
+    """Prüft die heruntergeladene Bilddatei. Gibt den Ablehnungsgrund zurück oder None."""
+    if len(daten) > MAX_BYTES:
+        return f"zu groß ({len(daten) / 1024 / 1024:.1f} MB)"
+    masse = jpeg_masse(daten)
+    if masse is None:
+        return f"kein JPEG (Inhaltstyp {inhaltstyp or 'unbekannt'})"
+    breite, hoehe = masse
+    if breite < MIN_BREITE:
+        return f"zu schmal ({breite} Pixel)"
+    if hoehe == 0:
+        return "Höhe 0"
+    verhaeltnis = breite / hoehe
+    if verhaeltnis < MIN_VERHAELTNIS or verhaeltnis > MAX_VERHAELTNIS:
+        return f"Seitenverhältnis {verhaeltnis:.2f} passt nicht ({breite}×{hoehe})"
+    return None
+
+
+# --------------------------------------------------------------------- Feed
+def feed_url(seite: int) -> str:
+    return (f"{FEED_URL}?order=sol%20desc&per_page=100&page={seite}"
+            f"&condition_1=msl:mission")
+
+
+def ist_brauchbar(eintrag: dict, bekannte_ids: set) -> bool:
+    if eintrag.get("is_thumbnail"):
+        return False
+    erweitert = eintrag.get("extended") or {}
+    if erweitert.get("sample_type") == "thumbnail":
+        return False
+    if eintrag.get("instrument") not in ERLAUBTE_KAMERAS:
+        return False
+    url = eintrag.get("https_url") or ""
+    if not url.lower().endswith((".jpg", ".jpeg")):
+        return False
+    if eintrag.get("id") in bekannte_ids or eintrag.get("imageid") in bekannte_ids:
+        return False
+    return True
+
+
+def lies_eintraege(netz, bekannte_ids: set, max_seiten: int = MAX_SEITEN) -> list[dict]:
+    """Lädt Feed-Seiten, bis die letzten drei Marstage vollständig gelesen sind."""
+    gefunden: list[dict] = []
+    neuester_sol = None
+    for seite in range(max_seiten):
+        daten = netz.get_json(feed_url(seite))
+        eintraege = daten.get("items") or []
+        if not eintraege:
+            break
+        if neuester_sol is None:
+            neuester_sol = max(int(e.get("sol", 0)) for e in eintraege)
+        grenze = neuester_sol - (MARSTAGE - 1)
+        for eintrag in eintraege:
+            if int(eintrag.get("sol", 0)) < grenze:
+                continue
+            if ist_brauchbar(eintrag, bekannte_ids):
+                gefunden.append(eintrag)
+        aeltester = min(int(e.get("sol", 0)) for e in eintraege)
+        if aeltester < grenze or not daten.get("more"):
+            break
+    return gefunden
+
+
+def ordne_abwechselnd(eintraege: list[dict]) -> list[dict]:
+    """Sortiert nach Marstag (neu zuerst) und wechselt die Kameras ab, damit
+    nicht acht fast gleiche Navigationsbilder zusammenkommen."""
+    def schluessel(e):
+        erweitert = e.get("extended") or {}
+        return (-int(e.get("sol", 0)), erweitert.get("sample_type") != "full", e.get("date_taken") or "")
+
+    gruppen = {k: [] for k in ERLAUBTE_KAMERAS}
+    for e in eintraege:
+        gruppen[e["instrument"]].append(e)
+    for liste in gruppen.values():
+        liste.sort(key=schluessel)
+    ergebnis: list[dict] = []
+    while any(gruppen.values()):
+        for kamera in ERLAUBTE_KAMERAS:
+            if gruppen[kamera]:
+                ergebnis.append(gruppen[kamera].pop(0))
+    return ergebnis
+
+
+def sammle_kandidaten(netz, bekannte_ids: set, max_kandidaten: int = MAX_KANDIDATEN,
+                      max_downloads: int = MAX_DOWNLOADS) -> tuple[list[Foto], list[str]]:
+    """Gibt bis zu acht geprüfte Fotos der letzten drei Marstage zurück und ein Protokoll."""
+    protokoll: list[str] = []
+    eintraege = ordne_abwechselnd(lies_eintraege(netz, bekannte_ids))
+    protokoll.append(f"{len(eintraege)} Einträge im Feed passen zu Kamera und Marstag.")
+    kandidaten: list[Foto] = []
+    gesehen: set[str] = set()
+    downloads = 0
+    for e in eintraege:
+        if len(kandidaten) >= max_kandidaten or downloads >= max_downloads:
+            break
+        if e["imageid"] in gesehen:
+            continue
+        gesehen.add(e["imageid"])
+        downloads += 1
+        try:
+            daten, inhaltstyp = netz.get_bytes(e["https_url"])
+        except Exception as fehler:          # ein einzelnes Bild darf scheitern
+            protokoll.append(f"{e['imageid']}: Download fehlgeschlagen ({fehler})")
+            continue
+        grund = pruefe_bild(daten, inhaltstyp)
+        if grund:
+            protokoll.append(f"{e['imageid']}: abgelehnt, {grund}")
+            continue
+        breite, hoehe = jpeg_masse(daten)
+        kandidaten.append(Foto(
+            id=e["id"], imageid=e["imageid"], sol=int(e["sol"]), kamera=e["instrument"],
+            url=e["https_url"], aufgenommen=e.get("date_taken") or "",
+            credit=e.get("image_credit") or "NASA/JPL-Caltech",
+            breite=breite, hoehe=hoehe, groesse=len(daten), daten=daten,
+        ))
+    protokoll.append(f"{len(kandidaten)} Kandidaten nach Prüfung von {downloads} Bildern.")
+    return kandidaten, protokoll

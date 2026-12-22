@@ -1,0 +1,10 @@
+# Musik für das Marstagebuch. Nur Stücke, die hier vollständig eingetragen sind, werden verwendet.
+# Eine Zeile je Datei, fünf Felder, getrennt durch |:
+#
+#   dateiname.mp3 | Titel – Künstler | Stimmung (Stichworte für die Auswahl) | Quelle (Link) | Lizenz
+#
+# Beispiel (Datei nicht enthalten):
+#   stiller-morgen.mp3 | Stiller Morgen – Beispielkünstler | ruhig, nachdenklich, warm | https://beispiel.de/stiller-morgen | CC BY 4.0
+#
+# Der Marswind ist kein Musikstück und wird nicht ausgewählt, sondern liegt leise unter jedem Video:
+wind.wav | Marswind, SuperCam-Mikrofon, Sol 4 – Perseverance | Marswind | https://assets.science.nasa.gov/content/dam/science/psd/mars/downloadable_items/4/5/45828_SCAM_MIC_SOL004_RUN001.mp3 | NASA/JPL-Caltech, frei verwendbar mit Nennung

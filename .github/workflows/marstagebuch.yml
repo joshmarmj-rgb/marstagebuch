@@ -1,0 +1,86 @@
+name: Marstagebuch
+
+on:
+  schedule:
+    # GitHub plant in UTC. Deutschland ist UTC+1 (Winter) oder UTC+2 (Sommer).
+    # Beide Zeiten sind eingetragen; das Programm postet nur, wenn es in Berlin 18 Uhr ist.
+    - cron: "0 16 * * *"
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+    inputs:
+      modus:
+        description: "probe = nur zeigen, live = veröffentlichen, einstellung = Variable MODUS nehmen"
+        type: choice
+        default: einstellung
+        options: [einstellung, probe, live]
+
+permissions:
+  contents: write     # gepostet.json und token.json zurück ins Repository schreiben
+  issues: write       # bei Fehlern ein Issue anlegen
+
+concurrency:
+  group: marstagebuch
+  cancel-in-progress: false
+
+jobs:
+  posten:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Abhängigkeiten installieren
+        run: pip install -r requirements.txt
+
+      - name: ffmpeg prüfen
+        run: ffmpeg -version | head -1
+
+      - name: Marstagebuch ausführen
+        env:
+          MODUS: ${{ (inputs.modus != '' && inputs.modus != 'einstellung') && inputs.modus || vars.MODUS || 'probe' }}
+          INSTAGRAM_TOKEN: ${{ secrets.INSTAGRAM_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VIDEO_BASIS_URL: ${{ vars.VIDEO_BASIS_URL }}
+        run: python marstagebuch.py
+
+      - name: Reel zum Herunterladen anbieten
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reel
+          path: ausgabe/*.mp4
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Verlauf speichern
+        if: always()
+        run: |
+          git config user.name "marstagebuch-bot"
+          git config user.email "marstagebuch-bot@users.noreply.github.com"
+          for datei in gepostet.json token.json; do
+            [ -f "$datei" ] && git add "$datei"
+          done
+          if git diff --cached --quiet; then
+            echo "Nichts zu speichern."
+          else
+            git commit -m "Verlauf $(date -u +%Y-%m-%d)"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push
+          fi
+
+      - name: Issue bei unerwartetem Abbruch
+        if: failure() && hashFiles('.fehler_gemeldet') == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --label marstagebuch \
+            --title "Marstagebuch: Lauf fehlgeschlagen" \
+            --body "Der Lauf ist abgebrochen, bevor das Programm selbst melden konnte (z. B. bei der Installation). Es wurde nichts gepostet. Protokoll: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            || echo "Issue konnte nicht angelegt werden"
