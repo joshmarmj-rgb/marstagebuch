@@ -71,6 +71,133 @@ class TextUnbrauchbar(Exception):
     """Claudes Antwort hält die Regeln nicht ein."""
 
 
+# ----------------------------------------------------------------- Benotung
+MINDESTNOTE = 7          # Standard; Variable MINDESTNOTE im Repository überschreibt sie
+TOP_ANZAHL = 4           # so viele der besten Bilder bekommt Claude zum Schreiben in voller Größe
+
+NOTEN_SYSTEM = """Du bist Bildredakteur eines Instagram-Kanals, auf dem der Mars-Rover Curiosity täglich ein Reel mit einem echten Foto postet. Der Anspruch: nur Top-Bilder. Lieber kein Beitrag als ein schwacher.
+
+Benote jedes Bild mit einer Note von 1 bis 10:
+- 9-10: spektakulär. Weite Landschaft mit Horizont oder Himmel, markante Klippen, Schichtfelsen oder Dünen, dramatisches Licht, Tiefe, scharf. Würdest du sofort posten.
+- 7-8: sehr gut. Klares Motiv mit Struktur und Tiefe (Felsformation, Hang, Dünenfeld, Räder oder Arm vor Landschaft), gutes Licht, scharf.
+- 5-6: brauchbar, aber nicht besonders. Gestein ohne klaren Blickfang, flacher Boden mit einzelnen Steinen, Nahaufnahme mit wenig Struktur.
+- 1-4: unbrauchbar. Unscharf, flau, grau, dunkel, nur Sand oder Boden ohne Motiv, Kalibrierziele, Instrumententeile ohne Landschaft, Bildfehler, schwarze Flächen.
+
+Bewerte streng. Eine 8 oder mehr nur, wenn das Bild auch Menschen beeindruckt, die sich nicht für Geologie interessieren. Nahaufnahmen von Gestein (Armkamera MAHLI) sind selten besser als 6, außer die Struktur ist außergewöhnlich schön.
+
+Antworte nur als JSON: {"noten": [{"bild": Nummer, "note": 1-10, "grund": "kurze Begründung"}, ...]} mit genau einem Eintrag je Bild."""
+
+NOTEN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "noten": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "bild": {"type": "integer", "description": "Nummer des Bildes, beginnend bei 1"},
+                    "note": {"type": "integer", "description": "1 (unbrauchbar) bis 10 (spektakulär)"},
+                    "grund": {"type": "string", "description": "Kurze Begründung"},
+                },
+                "required": ["bild", "note", "grund"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["noten"],
+    "additionalProperties": False,
+}
+
+
+@dataclass
+class Note:
+    bild: int               # Nummer des Bildes (ab 1)
+    note: int               # 0 = nicht bewertet
+    grund: str = ""
+
+
+@dataclass
+class Bewertung:
+    top: list                # die besten Fotos, höchstens TOP_ANZAHL, in Reihenfolge der Note
+    noten: list              # eine Note je Kandidat (gleiche Reihenfolge wie die Kandidaten)
+    quelle: str              # "Claude (...)" oder "ohne Benotung (...)"
+    mindestnote: int = MINDESTNOTE
+
+    @property
+    def beste(self) -> int:
+        return max((n.note for n in self.noten), default=0)
+
+
+def _antwort_json(antwort) -> dict:
+    if antwort.stop_reason != "end_turn":
+        raise TextUnbrauchbar(f"Claude hat nicht normal geendet ({antwort.stop_reason})")
+    roh = next((b.text for b in reversed(antwort.content) if getattr(b, "type", "") == "text"), None)
+    if roh is None:
+        raise TextUnbrauchbar("Claude hat keinen Text geliefert")
+    try:
+        return json.loads(roh)
+    except json.JSONDecodeError:
+        raise TextUnbrauchbar("Claudes Antwort ist kein JSON") from None
+
+
+def baue_notenanfrage(kandidaten: list[Foto], vorschauen: list[bytes]) -> list[dict]:
+    import base64
+    inhalt: list[dict] = []
+    for nummer, (foto, bild) in enumerate(zip(kandidaten, vorschauen), start=1):
+        inhalt.append({"type": "text", "text": f"Bild {nummer}: {foto.kurz()}"})
+        inhalt.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                   "data": base64.b64encode(bild).decode("ascii")}})
+    inhalt.append({"type": "text", "text": f"Benote alle {len(kandidaten)} Bilder. Antworte als JSON mit \"noten\"."})
+    return inhalt
+
+
+def benote(client, kandidaten: list[Foto], vorschauen: list[bytes]) -> list[Note]:
+    """Lässt Claude alle Kandidaten benoten. Gibt je Kandidat eine Note zurück (0 = fehlt)."""
+    antwort = client.messages.create(
+        model=MODELL,
+        max_tokens=4000,
+        system=NOTEN_SYSTEM,
+        messages=[{"role": "user", "content": baue_notenanfrage(kandidaten, vorschauen)}],
+        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": NOTEN_SCHEMA}},
+    )
+    daten = _antwort_json(antwort)
+    noten = [Note(i, 0, "nicht bewertet") for i in range(1, len(kandidaten) + 1)]
+    for eintrag in daten.get("noten") or []:
+        nummer, note = eintrag.get("bild"), eintrag.get("note")
+        if isinstance(nummer, int) and 1 <= nummer <= len(kandidaten) and isinstance(note, int):
+            noten[nummer - 1] = Note(nummer, max(0, min(10, note)), str(eintrag.get("grund", "")).strip())
+    if all(n.note == 0 for n in noten):
+        raise TextUnbrauchbar("Claude hat kein Bild benotet")
+    return noten
+
+
+def vorauswahl(kandidaten: list[Foto], noten: list[Note], mindestnote: int, anzahl: int = TOP_ANZAHL) -> list[Foto]:
+    """Die besten Bilder ab der Mindestnote, beste zuerst; bei gleicher Note das neuere."""
+    paare = [(n, f) for n, f in zip(noten, kandidaten) if n.note >= mindestnote]
+    paare.sort(key=lambda p: (-p[0].note, -p[1].sol))
+    return [f for _, f in paare[:anzahl]]
+
+
+def bewerte(kandidaten: list[Foto], vorschauen: list[bytes] | None, client=None,
+            mindestnote: int = MINDESTNOTE, anzahl: int = TOP_ANZAHL) -> Bewertung:
+    """Benotung durch Claude; ohne Claude (oder bei Fehlern) die kontrastreichsten Bilder ohne Note."""
+    if not kandidaten:
+        return Bewertung([], [], "keine Kandidaten", mindestnote)
+    if client is not None and vorschauen is not None:
+        try:
+            noten = benote(client, kandidaten, vorschauen)
+            return Bewertung(vorauswahl(kandidaten, noten, mindestnote, anzahl), noten,
+                             f"Claude ({MODELL}), Mindestnote {mindestnote}", mindestnote)
+        except Exception as fehler:           # absichtlich breit: Benotung darf nie den Lauf stoppen
+            grund = str(fehler).splitlines()[0][:200] if str(fehler) else type(fehler).__name__
+            quelle = f"ohne Benotung ({grund}); Reihenfolge nach Kontrast"
+    else:
+        quelle = "ohne Benotung (kein ANTHROPIC_API_KEY gesetzt); Reihenfolge nach Kontrast"
+    geordnet = sorted(kandidaten, key=lambda f: -float(f.werte.get("kontrast", 0)))
+    noten = [Note(i, 0, "") for i in range(1, len(kandidaten) + 1)]
+    return Bewertung(geordnet[:anzahl], noten, quelle, mindestnote)
+
+
 @dataclass
 class Auswahl:
     foto: Foto
@@ -190,15 +317,7 @@ def frage_claude(client, kandidaten: list[Foto], letzte_texte: list[str],
         messages=[{"role": "user", "content": baue_nachricht(kandidaten, letzte_texte, stuecke)}],
         output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
     )
-    if antwort.stop_reason != "end_turn":
-        raise TextUnbrauchbar(f"Claude hat nicht normal geendet ({antwort.stop_reason})")
-    roh = next((b.text for b in reversed(antwort.content) if getattr(b, "type", "") == "text"), None)
-    if roh is None:
-        raise TextUnbrauchbar("Claude hat keinen Text geliefert")
-    try:
-        daten = json.loads(roh)
-    except json.JSONDecodeError:
-        raise TextUnbrauchbar("Claudes Antwort ist kein JSON") from None
+    daten = _antwort_json(antwort)
     nummer = daten.get("bild")
     if not isinstance(nummer, int) or not 1 <= nummer <= len(kandidaten):
         raise TextUnbrauchbar(f"ungültige Bildnummer {nummer!r}")

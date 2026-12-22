@@ -24,6 +24,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 import ablage
+import farbe
 import musik as musikmodul
 import nasa
 import texter
@@ -95,6 +96,7 @@ class Einstellungen:
     jetzt: datetime | None = None    # Berliner Zeit; None = jetzt
     video_basis_url: str | None = None   # optional: eigene öffentliche Adresse (z. B. GitHub Pages)
     musik_ordner: Path | None = None     # None = Ordner musik/ neben dem Programm
+    mindestnote: int = texter.MINDESTNOTE   # Variable MINDESTNOTE: ab dieser Note wird gepostet
 
     @classmethod
     def aus_umgebung(cls, argumente) -> "Einstellungen":
@@ -108,7 +110,16 @@ class Einstellungen:
             ereignis=os.environ.get("GITHUB_EVENT_NAME") or "",
             erzwingen=argumente.erzwingen,
             video_basis_url=os.environ.get("VIDEO_BASIS_URL") or None,
+            mindestnote=_ganzzahl(os.environ.get("MINDESTNOTE"), texter.MINDESTNOTE, 1, 10),
         )
+
+
+def _ganzzahl(text: str | None, standard: int, kleinste: int, groesste: int) -> int:
+    try:
+        wert = int(str(text).strip())
+    except (TypeError, ValueError):
+        return standard
+    return max(kleinste, min(groesste, wert))
 
 
 @dataclass
@@ -151,17 +162,26 @@ def bekannte_ids(verlauf: dict) -> set:
 
 
 # -------------------------------------------------------------- Zusammenfassung
-def _kandidatenliste(kandidaten: list[nasa.Foto], gewaehlt: nasa.Foto | None) -> str:
+def _kandidatenliste(kandidaten: list[nasa.Foto], gewaehlt: nasa.Foto | None,
+                     noten: list[texter.Note] | None = None) -> str:
+    """Alle Kandidaten; mit Noten sortiert nach Note (beste zuerst)."""
+    eintraege = list(enumerate(kandidaten, start=1))
+    if noten and len(noten) == len(kandidaten):
+        eintraege.sort(key=lambda e: -noten[e[0] - 1].note)
     zeilen = []
-    for nummer, foto in enumerate(kandidaten, start=1):
+    for nummer, foto in eintraege:
         stern = " **(gewählt)**" if gewaehlt is foto else ""
-        zeilen.append(f"{nummer}. [{foto.kurz()}]({foto.url}){stern}")
+        note = ""
+        if noten and len(noten) == len(kandidaten) and noten[nummer - 1].note:
+            n = noten[nummer - 1]
+            note = f"**Note {n.note}** – " + (f"{n.grund} – " if n.grund else "")
+        zeilen.append(f"{nummer}. {note}[{foto.kurz()}]({foto.url}){stern}")
     return "\n".join(zeilen)
 
 
 def zusammenfassung(titel: str, auswahl: texter.Auswahl | None, bildunterschrift: str | None,
                     kandidaten: list[nasa.Foto], meldungen: list[str], link: str = "",
-                    reel: Path | None = None) -> str:
+                    reel: Path | None = None, noten: list[texter.Note] | None = None) -> str:
     teile = [f"## {titel}"]
     if auswahl:
         teile.append(f"**Bild:** {auswahl.foto.kurz()}  \n![Foto von Curiosity]({auswahl.foto.url})")
@@ -177,7 +197,7 @@ def zusammenfassung(titel: str, auswahl: texter.Auswahl | None, bildunterschrift
     if link:
         teile.append(f"**Beitrag:** {link}")
     if kandidaten:
-        teile.append("**Kandidaten:**\n\n" + _kandidatenliste(kandidaten, auswahl.foto if auswahl else None))
+        teile.append("**Kandidaten:**\n\n" + _kandidatenliste(kandidaten, auswahl.foto if auswahl else None, noten))
     if meldungen:
         teile.append("**Protokoll:**\n\n" + "\n".join(f"- {m}" for m in meldungen))
     return "\n\n".join(teile)
@@ -248,10 +268,25 @@ def lauf(einst: Einstellungen, dienste: Dienste) -> int:
                                                    ausfuehren=dienste.ausfuehren or subprocess.run)
     meldungen += protokoll
     if not kandidaten:
-        raise Abbruch("Die NASA hat in den letzten drei Marstagen kein brauchbares Foto geliefert. "
+        raise Abbruch(f"Die NASA hat in den letzten {nasa.MARSTAGE} Marstagen kein brauchbares Foto geliefert. "
                       "Das kommt vor; morgen klappt es meist wieder.")
 
-    # --- Schritt 2: Bild, Text, Musik
+    # --- Schritt 2: Benotung, dann Bild, Text, Musik
+    vorschauen = None
+    if dienste.claude_client is not None:
+        vorschauen = [farbe.vorschau(k.daten, dienste.ausfuehren or subprocess.run) for k in kandidaten]
+    bewertung = texter.bewerte(kandidaten, vorschauen, dienste.claude_client, einst.mindestnote)
+    meldungen.append(f"Benotung: {bewertung.quelle}.")
+    if bewertung.noten and bewertung.beste:
+        meldungen.append(f"Beste Note {bewertung.beste}, {len(bewertung.top)} Bilder ab Note {einst.mindestnote}.")
+    if not bewertung.top:
+        zusammenfassung_schreiben(zusammenfassung(
+            f"Marstagebuch: heute kein Bild gut genug (nichts gepostet)", None, None, kandidaten,
+            meldungen + [f"Kein Bild hat die Mindestnote {einst.mindestnote} erreicht. Lieber kein Beitrag als ein schwacher. "
+                         "Die Mindestnote lässt sich mit der Variable MINDESTNOTE ändern."],
+            noten=bewertung.noten))
+        return 0
+
     letzte_texte = [b["text"] for b in verlauf["beitraege"] if b.get("text")][-texter.LETZTE_TEXTE:]
     letzte_musik = [b["musik"] for b in verlauf["beitraege"] if b.get("musik")][-musikmodul.NICHT_WIEDERHOLEN:]
     musik_ordner = einst.musik_ordner or musikmodul.MUSIK_ORDNER
@@ -260,7 +295,7 @@ def lauf(einst: Einstellungen, dienste: Dienste) -> int:
     meldungen.append(f"{len(stuecke)} lizenzierte Musikstücke, Marswind {'vorhanden' if wind else 'fehlt'}.")
 
     ausgabe_ordner = einst.ordner / AUSGABE_ORDNER
-    verbleibend = list(kandidaten)
+    verbleibend = list(bewertung.top)
     for versuch in range(1, MAX_POSTVERSUCHE + 1):
         if not verbleibend:
             break
@@ -278,7 +313,7 @@ def lauf(einst: Einstellungen, dienste: Dienste) -> int:
         if einst.modus == "probe":
             zusammenfassung_schreiben(zusammenfassung(
                 f"Marstagebuch: Probelauf {jetzt.strftime('%d.%m.%Y')} (nichts gepostet)",
-                auswahl, bildunterschrift, kandidaten, meldungen, reel=reel))
+                auswahl, bildunterschrift, kandidaten, meldungen, reel=reel, noten=bewertung.noten))
             return 0
 
         # --- Schritt 4: ablegen und posten
@@ -327,7 +362,7 @@ def lauf(einst: Einstellungen, dienste: Dienste) -> int:
         schreibe_verlauf(verlauf_pfad, verlauf)
         zusammenfassung_schreiben(zusammenfassung(
             f"Marstagebuch: veröffentlicht am {jetzt.strftime('%d.%m.%Y')}",
-            auswahl, bildunterschrift, kandidaten, meldungen, link, reel=reel))
+            auswahl, bildunterschrift, kandidaten, meldungen, link, reel=reel, noten=bewertung.noten))
         return 0
 
     raise Abbruch("Instagram konnte keines der erzeugten Videos übernehmen. Nichts wurde gepostet. "

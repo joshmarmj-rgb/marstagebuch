@@ -122,16 +122,24 @@ class FakeClaude:
     """Attrappe für anthropic.Anthropic(): gibt eine feste JSON-Antwort zurück."""
 
     def __init__(self, antwort: dict | None = None, fehler: Exception | None = None,
-                 stop_reason: str = "end_turn", roh: str | None = None):
+                 stop_reason: str = "end_turn", roh: str | None = None, antworten: list | None = None):
+        """antworten: Liste von Antworten (dict oder Exception), die der Reihe nach verbraucht werden;
+        danach gilt wieder antwort."""
         self.antwort = antwort
         self.fehler = fehler
         self.stop_reason = stop_reason
         self.roh = roh
+        self.antworten = list(antworten or [])
         self.aufrufe: list[dict] = []
         self.messages = self
 
     def create(self, **kwargs):
         self.aufrufe.append(kwargs)
+        if self.antworten:
+            naechste = self.antworten.pop(0)
+            if isinstance(naechste, Exception):
+                raise naechste
+            return _Antwort([_Block(json.dumps(naechste, ensure_ascii=False))], self.stop_reason)
         if self.fehler:
             raise self.fehler
         text = self.roh if self.roh is not None else json.dumps(self.antwort, ensure_ascii=False)
@@ -178,15 +186,16 @@ class FakeAusfuehren:
         return [a["befehl"] for a in self.aufrufe if a["befehl"] and a["befehl"][0] == programm]
 
 
-GUTE_BILDWERTE = {"SATAVG": 20.0, "YAVG": 130.0, "YHIGH": 160.0}
+GUTE_BILDWERTE = {"SATAVG": 20.0, "YAVG": 130.0, "YLOW": 110.0, "YHIGH": 160.0}
 
 
 def werkzeug_attrappe(audio_dauer: float = 20.0, ffmpeg_code: int = 0, git_fehler_bei: str | None = None,
-                      bildwerte=None) -> FakeAusfuehren:
+                      bildwerte=None, ffmpeg_fehler_bei: str | None = None) -> FakeAusfuehren:
     """Tut so, als gäbe es ffmpeg, ffprobe, git und gh: ffmpeg schreibt die Ausgabedatei
     (Video, Bayer-Raster oder entwickeltes Farbbild) oder liefert Bildwerte (signalstats),
     ffprobe meldet eine Dauer, git und gh gelingen (außer git_fehler_bei nennt einen Unterbefehl).
-    bildwerte: dict oder Funktion(eingabedatei) -> dict mit SATAVG/YAVG/YHIGH; Standard: gutes Bild."""
+    bildwerte: dict oder Funktion(eingabedatei) -> dict mit SATAVG/YAVG/YHIGH; Standard: gutes Bild.
+    ffmpeg_fehler_bei: Text im Befehl (z. B. ".mp4"); nur dann greift ffmpeg_code."""
     def handler(befehl, kwargs):
         if befehl[0] == "ffprobe":
             return Ergebnis(0, "", json.dumps({"format": {"duration": str(audio_dauer)}}))
@@ -198,7 +207,7 @@ def werkzeug_attrappe(audio_dauer: float = 20.0, ffmpeg_code: int = 0, git_fehle
                 werte = {**GUTE_BILDWERTE, **extra}
                 return Ergebnis(0, "", "frame:0    pts:0       pts_time:0\n"
                                 + "".join(f"lavfi.signalstats.{k}={v}\n" for k, v in werte.items()))
-            if ffmpeg_code:
+            if ffmpeg_code and (ffmpeg_fehler_bei is None or ffmpeg_fehler_bei in text):
                 return Ergebnis(ffmpeg_code, "ffmpeg: Testfehler")
             ausgabe = befehl[-1]
             if "-pix_fmt gray" in text:
@@ -206,6 +215,10 @@ def werkzeug_attrappe(audio_dauer: float = 20.0, ffmpeg_code: int = 0, git_fehle
             elif "bayer_rggb8" in text:
                 breite, hoehe = befehl[befehl.index("-s") + 1].split("x")
                 inhalt = baue_jpeg(int(breite), int(hoehe))           # entwickeltes Farbbild
+            elif ausgabe.endswith(".jpg"):
+                eingabe = befehl[befehl.index("-i") + 1]              # Look oder Vorschau: Bild durchreichen
+                with open(eingabe, "rb") as datei:
+                    inhalt = datei.read()
             else:
                 inhalt = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2000   # Video
             with open(ausgabe, "wb") as datei:

@@ -73,14 +73,15 @@ class FeedFilterTest(unittest.TestCase):
 
 
 class LiesEintraegeTest(unittest.TestCase):
-    def test_haelt_nach_drei_marstagen_an(self):
+    def test_haelt_nach_sieben_marstagen_an(self):
+        self.assertEqual(nasa.MARSTAGE, 7)
         netz = FakeNetz()
         netz.bei_get("page=0&", feed_seite([feed_eintrag(1, 5110), feed_eintrag(2, 5109)], True, 0))
-        netz.bei_get("page=1&", feed_seite([feed_eintrag(3, 5109), feed_eintrag(4, 5108)], True, 1))
-        netz.bei_get("page=2&", feed_seite([feed_eintrag(5, 5108), feed_eintrag(6, 5107)], True, 2))
-        netz.bei_get("page=3&", feed_seite([feed_eintrag(7, 5107)], True, 3))
+        netz.bei_get("page=1&", feed_seite([feed_eintrag(3, 5106), feed_eintrag(4, 5104)], True, 1))
+        netz.bei_get("page=2&", feed_seite([feed_eintrag(5, 5104), feed_eintrag(6, 5103)], True, 2))
+        netz.bei_get("page=3&", feed_seite([feed_eintrag(7, 5103)], True, 3))
         gefunden = nasa.lies_eintraege(netz, set())
-        self.assertEqual(sorted(e["id"] for e in gefunden), [1, 2, 3, 4, 5])
+        self.assertEqual(sorted(e["id"] for e in gefunden), [1, 2, 3, 4, 5])      # 5104 ist noch drin, 5103 nicht
         self.assertEqual(len([g for g in netz.gets if "page=" in g]), 3)   # Seite 3 nie geladen
 
     def test_haelt_ohne_weitere_seiten_an(self):
@@ -107,9 +108,27 @@ class OrdnungTest(unittest.TestCase):
         geordnet = nasa.ordne_abwechselnd([feed_eintrag(1, 5108, "MAST_LEFT"), feed_eintrag(2, 5110, "MAST_LEFT")])
         self.assertEqual(geordnet[0]["sol"], 5110)
 
+    def test_aufnahmereihe(self):
+        e = feed_eintrag(1, 5109, "MAST_RIGHT")
+        e["imageid"] = "5109MR1104610012603269C00_DXXX"
+        self.assertEqual(nasa.aufnahmereihe(e), "5109MR110461")
+        self.assertEqual(nasa.aufnahmereihe({"imageid": "kurz"}), "kurz")
+
+    def test_mosaik_wird_nicht_komplett_genommen(self):
+        # 20 Teile eines Mosaiks (Reihe A), dazu zwei Einzelbilder (Reihen B und C), alle MAST_RIGHT
+        eintraege = []
+        for i in range(20):
+            e = feed_eintrag(i + 1, 5110, "MAST_RIGHT"); e["imageid"] = f"5110MR110461{i:03d}2603{i:03d}C00_DXXX"; eintraege.append(e)
+        for i, reihe in enumerate(("110470", "110480")):
+            e = feed_eintrag(30 + i, 5110, "MAST_RIGHT"); e["imageid"] = f"5110MR{reihe}0012603999C00_DXXX"; eintraege.append(e)
+        geordnet = nasa.ordne_abwechselnd(eintraege)
+        self.assertEqual(len(geordnet), 2 + nasa.MAX_JE_REIHE)            # je Reihe höchstens MAX_JE_REIHE
+        reihen = [nasa.aufnahmereihe(e) for e in geordnet[:3]]
+        self.assertEqual(len(set(reihen)), 3)                              # erst aus jeder Reihe eins
+
 
 class SammleKandidatenTest(unittest.TestCase):
-    def test_hoechstens_acht_geprueft_und_ohne_doppelte(self):
+    def test_alle_geprueft_und_ohne_doppelte(self):
         netz = FakeNetz()
         eintraege = []
         for i in range(1, 15):
@@ -128,8 +147,8 @@ class SammleKandidatenTest(unittest.TestCase):
         netz.bei_get("page=0&", feed_seite(eintraege, False, 0))
 
         kandidaten, protokoll = nasa.sammle_kandidaten(netz, set(), ausfuehren=werkzeug_attrappe())
-        self.assertEqual(len(kandidaten), 8)
-        self.assertEqual(len({k.imageid for k in kandidaten}), 8)
+        self.assertEqual(len(kandidaten), 11)                               # 14 − 3 schlechte, Dublette nur einmal
+        self.assertEqual(len({k.imageid for k in kandidaten}), 11)
         self.assertNotIn("BILD0004", [k.imageid for k in kandidaten])
         self.assertTrue(any("abgelehnt" in z for z in protokoll))
         self.assertTrue(any("fehlgeschlagen" in z for z in protokoll))
@@ -138,7 +157,21 @@ class SammleKandidatenTest(unittest.TestCase):
         self.assertTrue(foto.daten.startswith(b"\xff\xd8"))
         self.assertFalse(foto.entwickelt)
         self.assertIn("Marstag 5110", foto.kurz())
+        self.assertEqual(foto.werte["kontrast"], 50.0)
         self.assertIn("davon 0 aus Rohdaten entwickelt", protokoll[-1])
+
+    def test_hoechstens_vorauswahl(self):
+        netz = FakeNetz()
+        eintraege = []
+        for i in range(1, 31):
+            e = feed_eintrag(i, 5110, ["MAST_LEFT", "MAST_RIGHT", "MAHLI"][i % 3])
+            e["imageid"] = f"5110M{i:07d}C00_DXXX"                             # jede eine eigene Reihe
+            eintraege.append(e)
+            netz.bilder[e["https_url"]] = baue_jpeg(1648, 1200)
+        netz.bei_get("page=0&", feed_seite(eintraege, False, 0))
+        kandidaten, _ = nasa.sammle_kandidaten(netz, set(), ausfuehren=werkzeug_attrappe())
+        self.assertEqual(len(kandidaten), nasa.MAX_KANDIDATEN)
+        self.assertEqual(nasa.MAX_KANDIDATEN, 24)
 
     def test_rohbild_wird_entwickelt_und_hilfsbild_verworfen(self):
         netz = FakeNetz()
@@ -156,7 +189,10 @@ class SammleKandidatenTest(unittest.TestCase):
         self.assertIn("Farbe aus Rohdaten entwickelt", kandidaten[0].kurz())
         self.assertTrue(any("BILD0002: abgelehnt, Schwarz-Weiß-Hilfsbild" in z for z in protokoll))
         self.assertIn("davon 1 aus Rohdaten entwickelt", protokoll[-1])
-        self.assertIn("-s 1328x1184", " ".join(werkzeug.befehle("ffmpeg")[1]))
+        laeufe = [" ".join(b) for b in werkzeug.befehle("ffmpeg")]
+        self.assertIn("-s 1328x1184", laeufe[1])
+        self.assertTrue(any("normalize=independence=0" in l for l in laeufe))     # starker Look fürs Rohbild
+        self.assertFalse(any("saturation=1.1," in l for l in laeufe))
 
     def test_flaue_bilder_werden_abgelehnt(self):
         import os
@@ -174,8 +210,11 @@ class SammleKandidatenTest(unittest.TestCase):
             if groesse > 20000:
                 return {"SATAVG": 4.9}
             return {}
-        kandidaten, protokoll = nasa.sammle_kandidaten(netz, set(), ausfuehren=werkzeug_attrappe(bildwerte=werte))
+        werkzeug = werkzeug_attrappe(bildwerte=werte)
+        kandidaten, protokoll = nasa.sammle_kandidaten(netz, set(), ausfuehren=werkzeug)
         self.assertEqual([k.imageid for k in kandidaten], ["BILD0001"])
+        laeufe = [" ".join(b) for b in werkzeug.befehle("ffmpeg")]
+        self.assertEqual(sum("saturation=1.1," in l for l in laeufe), 1)          # milder Look nur fürs gute Bild
         self.assertTrue(any("BILD0002: abgelehnt, fast farblos" in z for z in protokoll))
         self.assertTrue(any("BILD0003: abgelehnt, zu dunkel" in z for z in protokoll))
 

@@ -21,18 +21,26 @@ Jeden Tag gegen 18 Uhr deutscher Zeit läuft es auf den Rechnern von GitHub
    Rastermuster; das Programm rechnet daraus mit ffmpeg das Farbbild
    („aus Rohdaten entwickelt“, siehe unten). Graue Kalibrierbilder, fast
    schwarze Bilder und Vignetten werden automatisch aussortiert.
-2. Claude (ein KI-Modell) bekommt bis zu acht Farbfotos, wählt das schönste,
-   schreibt einen kurzen Text in der Ich-Form von Curiosity und sucht ein
-   Musikstück aus dem Ordner `musik/` aus, das zur Stimmung passt.
-3. Aus dem Foto baut es mit ffmpeg ein **Reel**: 12 Sekunden, Hochformat
+2. Es sammelt eine Vorauswahl von bis zu 24 Farbfotos der letzten sieben
+   Marstage (aus jeder Aufnahmereihe höchstens zwei, damit nicht zwanzig
+   Teile desselben Mosaiks dabei sind) und gibt ihnen den „Look“: Tonwerte,
+   Kontrast, Farbe, Schärfe, denn die Rohdaten sind flau.
+3. Claude (ein KI-Modell) benotet alle Bilder als Bildredakteur mit Noten von
+   1 bis 10. Nur Bilder ab der **Mindestnote** (Standard 7) kommen weiter.
+   Erreicht kein Bild die Mindestnote, wird an diesem Tag **nichts gepostet**:
+   lieber kein Beitrag als ein schwacher. Die besten vier bekommt Claude in
+   voller Größe, wählt eines, schreibt einen kurzen Text in der Ich-Form von
+   Curiosity und sucht ein Musikstück aus dem Ordner `musik/` aus, das zur
+   Stimmung passt.
+4. Aus dem Foto baut es mit ffmpeg ein **Reel**: 12 Sekunden, Hochformat
    1080×1920, langsamer Zoom, die Ränder mit dem unscharfen Foto gefüllt.
    Darunter liegt die Musik und ganz leise der echte Marswind (Aufnahme von
    Perseverance).
-4. Im Modus **probe** zeigt es Text und Bild in der Zusammenfassung des Laufs
+5. Im Modus **probe** zeigt es Text und Bild in der Zusammenfassung des Laufs
    und hängt das Video zum Herunterladen an. Im Modus **live** legt es das
    Video auf den Zweig `videos` des Repositories und veröffentlicht es als
    Reel auf Instagram (erscheint auch im Feed).
-5. Es merkt sich in `gepostet.json`, welches Bild und welche Musik schon
+6. Es merkt sich in `gepostet.json`, welches Bild und welche Musik schon
    verwendet wurden, und legt bei jedem Fehler ein GitHub-Issue mit einer
    einfachen Erklärung an.
 
@@ -167,6 +175,11 @@ Reiter **Variables** → **New repository variable**:
 |------|------|
 | `MODUS` | `probe` |
 
+Optional: `MINDESTNOTE` (1 bis 10, Standard 7). Nur Bilder mit mindestens
+dieser Note werden gepostet. Mit 8 wird es seltener und erlesener, mit 6
+gibt es fast jeden Tag einen Beitrag. Ohne `ANTHROPIC_API_KEY` gibt es keine
+Noten; dann nimmt das Programm die kontrastreichsten Bilder.
+
 Optional, nur für Fortgeschrittene: `VIDEO_BASIS_URL` mit einer eigenen
 öffentlichen Adresse (z. B. `https://DEINNAME.github.io/marstagebuch/`), unter
 der die Videos vom Zweig `videos` erreichbar sind. Ohne diese Variable nimmt
@@ -185,6 +198,7 @@ dich. Das ist gewollt. Du kannst sie jederzeit überschreiben.
 3. Nach etwa einer Minute erscheint der Lauf in der Liste. Klicke ihn an.
    Unter **Summary** siehst du:
    - das gewählte Foto und den Text,
+   - alle Kandidaten mit Note und Begründung, beste zuerst,
    - die gewählte Musik und wer sie gewählt hat (Claude oder Ersatzwahl),
    - die vollständige Bildunterschrift, genau wie sie auf Instagram stünde,
    - alle Kandidaten mit Links,
@@ -226,8 +240,11 @@ schon ein Beitrag erschienen ist.
   Lauf endet nach einer Sekunde mit „übersprungen“. So stimmt die Uhrzeit im
   Sommer und im Winter. GitHub ist bei geplanten Läufen manchmal 10 bis 30
   Minuten spät, das ist normal.
-- Ein Lauf dauert ein bis drei Minuten: Video bauen, auf den Zweig `videos`
-  legen, warten, bis Instagram es verarbeitet hat.
+- Ein Lauf dauert zwei bis vier Minuten: Bilder laden und entwickeln,
+  benoten, Video bauen, auf den Zweig `videos` legen, warten, bis Instagram
+  es verarbeitet hat.
+- An Tagen, an denen kein Bild die Mindestnote erreicht, postet das Programm
+  nichts und schreibt das in die Zusammenfassung (kein Issue, kein Fehler).
 - Auf dem Zweig `videos` bleiben nur die letzten sieben Videos; ältere werden
   entfernt. Der Zweig hat nichts mit dem Programmcode auf `main` zu tun.
 - Nach dem Posten schreibt der Lauf `gepostet.json` ins Repository zurück
@@ -256,6 +273,14 @@ Entwicklung, keine von der NASA. Darum steht unter solchen Beiträgen
 
 Die Armkamera MAHLI liefert fertige Farbbilder; die Navigationskameras sind
 echt schwarz-weiß und werden nicht mehr verwendet.
+
+**Der Look.** Die Rohdaten sind flau: Die Helligkeit nutzt nur einen schmalen
+Bereich, die Farben sind blass. Darum spreizt das Programm die Tonwerte (für
+alle Farbkanäle gleich, damit der Mars-Farbton bleibt), hebt Kontrast und
+Farbsättigung an und schärft leicht nach. Die Einstellung steht in
+`farbe.py` als `LOOK_STARK`; wer es dezenter mag, kann dort die Zahlen
+kleiner machen (`saturation=1.4` ist die Farbkraft, `contrast=1.15` der
+Kontrast). Fertige MAHLI-Bilder bekommen nur einen Hauch (`LOOK_MILD`).
 
 ---
 
@@ -365,9 +390,9 @@ Programm erkennt ihn am nächsten Tag bei Instagram wieder.
 |-------|--------|
 | `marstagebuch.py` | Der Ablauf: holt, wählt, baut, postet, meldet |
 | `nasa.py` | Schritt 1: Fotos holen und prüfen (nur Farbkameras, mindestens 1100 Pixel breit) |
-| `farbe.py` | Mastcam-Rohbilder zu Farbbildern entwickeln; Bilder vermessen und flaue aussortieren |
+| `farbe.py` | Mastcam-Rohbilder zu Farbbildern entwickeln; Bilder vermessen und flaue aussortieren; Look; Vorschauen |
 | `jpeg.py` | Liest Größe und Farbkanäle aus einer JPEG-Datei |
-| `texter.py` | Schritt 2: Claude fragen, Regeln prüfen, Ersatztexte, Bildunterschrift |
+| `texter.py` | Schritt 2 und 3: Bilder benoten, Claude fragen, Regeln prüfen, Ersatztexte, Bildunterschrift |
 | `musik.py` | Musik und Lizenzen lesen, Wiederholungen vermeiden |
 | `video.py` | Schritt 3: das Reel mit ffmpeg bauen (Zoom, Ränder, Musik, Wind) |
 | `ablage.py` | Video auf den Zweig `videos` legen und auf Erreichbarkeit warten |
@@ -379,7 +404,7 @@ Programm erkennt ihn am nächsten Tag bei Instagram wieder.
 | `musik/` | Musikstücke, `lizenzen.txt`, `wind.wav` |
 | `gepostet.json` | Verlauf aller Beiträge (schreibt der Lauf selbst) |
 | `token.json` | Nur Datumsangaben zum Token (schreibt der Lauf selbst) |
-| `tests/` | 132 Tests ohne Internet, ffmpeg und git |
+| `tests/` | 147 Tests ohne Internet, ffmpeg und git |
 | `.github/workflows/marstagebuch.yml` | Der Zeitplan für GitHub |
 | `.github/workflows/tests.yml` | Lässt die Tests bei jeder Änderung auf `main` laufen |
 | `ausgabe/` | Entsteht beim Lauf: das fertige Video (wird nicht ins Repository übernommen) |
@@ -417,8 +442,9 @@ liegt dann im Ordner `ausgabe/`.
   zweite geplante Lauf endet sofort); etwa eine Minute davon ist die
   Installation von ffmpeg. Für öffentliche Repositories ist das
   kostenlos und ohne Minutenbegrenzung.
-- Claude: etwa acht Bilder plus Text, Modell claude-haiku-5-5. Das sind rund
-  25 000 Eingabe-Token am Tag, also unter 0,3 Cent täglich.
+- Claude: einmal bis zu 24 kleine Bilder zum Benoten, dann bis zu vier große
+  Bilder plus Text, Modell claude-haiku-5-5. Das sind rund 25 000
+  Eingabe-Token am Tag, also unter 0,3 Cent täglich.
 - Das Entwickeln und Vermessen der Bilder kostet nichts; es läuft mit ffmpeg
   auf dem GitHub-Rechner (unter einer Sekunde je Bild).
 - Instagram und NASA: kostenlos.

@@ -235,3 +235,60 @@ class MusikwahlTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BenotungTest(unittest.TestCase):
+    def setUp(self):
+        self.kandidaten = [foto(1, 5110), foto(2, 5109), foto(3, 5108, "MAHLI"), foto(4, 5110, "MAST_RIGHT"), foto(5, 5107)]
+        for k, kontrast in zip(self.kandidaten, (40, 90, 60, 70, 10)):
+            k.werte = {"kontrast": kontrast}
+        self.vorschauen = [baue_jpeg(640, 466)] * 5
+        self.noten = {"noten": [{"bild": 1, "note": 9, "grund": "Horizont"}, {"bild": 2, "note": 5, "grund": "flach"},
+                                {"bild": 3, "note": 7, "grund": "Struktur"}, {"bild": 4, "note": 9, "grund": "Klippe"},
+                                {"bild": 5, "note": 2, "grund": "unscharf"}]}
+
+    def test_claude_benotet_und_top_sortiert(self):
+        client = FakeClaude(self.noten)
+        bewertung = texter.bewerte(self.kandidaten, self.vorschauen, client, mindestnote=7)
+        self.assertEqual([f.id for f in bewertung.top], [1, 4, 3])        # 9, 9 (gleiche Note: neuerer Sol zuerst, dann Reihenfolge), 7
+        self.assertEqual(bewertung.beste, 9)
+        self.assertIn("Claude", bewertung.quelle)
+        self.assertEqual([n.note for n in bewertung.noten], [9, 5, 7, 9, 2])
+        aufruf = client.aufrufe[0]
+        self.assertEqual(aufruf["system"], texter.NOTEN_SYSTEM)
+        self.assertEqual(aufruf["output_config"]["format"]["schema"], texter.NOTEN_SCHEMA)
+        bilder = [b for b in aufruf["messages"][0]["content"] if b["type"] == "image"]
+        self.assertEqual(len(bilder), 5)
+
+    def test_keins_gut_genug(self):
+        client = FakeClaude(self.noten)
+        bewertung = texter.bewerte(self.kandidaten, self.vorschauen, client, mindestnote=10)
+        self.assertEqual(bewertung.top, [])
+        self.assertEqual(bewertung.beste, 9)
+
+    def test_hoechstens_vier(self):
+        client = FakeClaude({"noten": [{"bild": i, "note": 8, "grund": ""} for i in range(1, 6)]})
+        bewertung = texter.bewerte(self.kandidaten, self.vorschauen, client, mindestnote=7)
+        self.assertEqual(len(bewertung.top), texter.TOP_ANZAHL)
+
+    def test_fehlende_und_falsche_noten(self):
+        client = FakeClaude({"noten": [{"bild": 2, "note": 14, "grund": ""}, {"bild": 99, "note": 9, "grund": ""}, {"bild": "x", "note": 9, "grund": ""}]})
+        bewertung = texter.bewerte(self.kandidaten, self.vorschauen, client, mindestnote=7)
+        self.assertEqual([n.note for n in bewertung.noten], [0, 10, 0, 0, 0])
+        self.assertEqual([f.id for f in bewertung.top], [2])
+
+    def test_ohne_claude_nach_kontrast(self):
+        bewertung = texter.bewerte(self.kandidaten, None, None, mindestnote=7)
+        self.assertEqual([f.id for f in bewertung.top], [2, 4, 3, 1])
+        self.assertIn("kein ANTHROPIC_API_KEY", bewertung.quelle)
+        self.assertEqual(bewertung.beste, 0)
+
+    def test_fehler_bei_claude_faellt_zurueck(self):
+        for client in (FakeClaude(fehler=RuntimeError("weg")), FakeClaude(roh="kein json"),
+                       FakeClaude({"noten": []}), FakeClaude(self.noten, stop_reason="max_tokens")):
+            bewertung = texter.bewerte(self.kandidaten, self.vorschauen, client, mindestnote=7)
+            self.assertEqual([f.id for f in bewertung.top], [2, 4, 3, 1])
+            self.assertIn("ohne Benotung", bewertung.quelle)
+
+    def test_keine_kandidaten(self):
+        self.assertEqual(texter.bewerte([], [], None).top, [])

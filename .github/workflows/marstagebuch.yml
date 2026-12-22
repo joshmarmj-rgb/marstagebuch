@@ -54,6 +54,7 @@ jobs:
           GH_PAT: ${{ secrets.GH_PAT }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VIDEO_BASIS_URL: ${{ vars.VIDEO_BASIS_URL }}
+          MINDESTNOTE: ${{ vars.MINDESTNOTE }}
         run: python marstagebuch.py
 
       - name: Reel zum Herunterladen anbieten

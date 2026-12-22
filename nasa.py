@@ -34,10 +34,11 @@ MAX_BYTES = 8 * 1024 * 1024         # 8 MB
 # Darum sind alle gängigen Formate erlaubt, nur extreme Streifen nicht.
 MIN_VERHAELTNIS = 1 / 2             # Hochformat bis 1:2
 MAX_VERHAELTNIS = 2.2               # Querformat bis 2.2:1
-MARSTAGE = 3                        # die letzten drei Marstage
-MAX_KANDIDATEN = 8
-MAX_SEITEN = 12                     # höchstens 1200 Einträge je Lauf
-MAX_DOWNLOADS = 40                  # höchstens so viele Bilder je Lauf herunterladen
+MARSTAGE = 7                        # die letzten sieben Marstage (für eine große Vorauswahl)
+MAX_KANDIDATEN = 24                 # Vorauswahl; die Benotung (texter.py) siebt daraus die besten
+MAX_SEITEN = 40                     # höchstens 4000 Einträge je Lauf
+MAX_DOWNLOADS = 80                  # höchstens so viele Bilder je Lauf herunterladen
+MAX_JE_REIHE = 2                    # höchstens so viele Bilder aus derselben Aufnahmereihe (Mosaik)
 
 
 @dataclass
@@ -54,6 +55,7 @@ class Foto:
     groesse: int = 0
     daten: bytes = field(default=b"", repr=False)
     entwickelt: bool = False        # Farbe aus dem Bayer-Raster des Rohbilds gerechnet (farbe.py)
+    werte: dict = field(default_factory=dict)   # Messwerte aus farbe.bildwerte
 
     @property
     def kamera_name(self) -> str:
@@ -132,9 +134,16 @@ def lies_eintraege(netz, bekannte_ids: set, max_seiten: int = MAX_SEITEN) -> lis
     return gefunden
 
 
+def aufnahmereihe(eintrag: dict) -> str:
+    """Schlüssel der Aufnahmereihe: Marstag, Kamera und Sequenznummer, z. B. 5109MR110461.
+    Ein Mosaik aus 20 Bildern hat dieselbe Reihe; davon sollen nicht alle in die Vorauswahl."""
+    imageid = str(eintrag.get("imageid") or "")
+    return imageid[:12] if len(imageid) >= 12 else imageid
+
+
 def ordne_abwechselnd(eintraege: list[dict]) -> list[dict]:
-    """Sortiert nach Marstag (neu zuerst) und wechselt die Kameras ab, damit
-    nicht acht fast gleiche Bilder derselben Aufnahmereihe zusammenkommen."""
+    """Sortiert nach Marstag (neu zuerst), wechselt die Kameras ab und nimmt aus jeder
+    Aufnahmereihe erst ein Bild, dann ein zweites, damit nicht 20 Mosaikteile zusammenkommen."""
     def schluessel(e):
         erweitert = e.get("extended") or {}
         return (-int(e.get("sol", 0)), erweitert.get("sample_type") != "full", e.get("date_taken") or "")
@@ -142,8 +151,17 @@ def ordne_abwechselnd(eintraege: list[dict]) -> list[dict]:
     gruppen = {k: [] for k in ERLAUBTE_KAMERAS}
     for e in eintraege:
         gruppen[e["instrument"]].append(e)
-    for liste in gruppen.values():
+    for kamera, liste in gruppen.items():
         liste.sort(key=schluessel)
+        reihen: dict[str, list[dict]] = {}
+        for e in liste:
+            reihen.setdefault(aufnahmereihe(e), []).append(e)
+        runden: list[dict] = []
+        for runde in range(MAX_JE_REIHE):
+            for reihe in reihen.values():
+                if len(reihe) > runde:
+                    runden.append(reihe[runde])
+        gruppen[kamera] = runden
     ergebnis: list[dict] = []
     while any(gruppen.values()):
         for kamera in ERLAUBTE_KAMERAS:
@@ -154,13 +172,13 @@ def ordne_abwechselnd(eintraege: list[dict]) -> list[dict]:
 
 def sammle_kandidaten(netz, bekannte_ids: set, max_kandidaten: int = MAX_KANDIDATEN,
                       max_downloads: int = MAX_DOWNLOADS, ausfuehren=None) -> tuple[list[Foto], list[str]]:
-    """Gibt bis zu acht geprüfte Farbfotos der letzten drei Marstage zurück und ein Protokoll.
+    """Gibt eine Vorauswahl geprüfter Farbfotos der letzten Marstage zurück und ein Protokoll.
 
-    Mastcam-Rohbilder werden dabei entwickelt; jedes Bild wird vermessen (farbe.py)."""
+    Mastcam-Rohbilder werden entwickelt, jedes Bild wird vermessen, dann bekommt es den Look (farbe.py)."""
     ausfuehren = ausfuehren or subprocess.run
     protokoll: list[str] = []
     eintraege = ordne_abwechselnd(lies_eintraege(netz, bekannte_ids))
-    protokoll.append(f"{len(eintraege)} Einträge im Feed passen zu Kamera und Marstag.")
+    protokoll.append(f"{len(eintraege)} Einträge im Feed passen zu Kamera und Marstag (letzte {MARSTAGE} Marstage).")
     kandidaten: list[Foto] = []
     gesehen: set[str] = set()
     downloads = 0
@@ -193,9 +211,12 @@ def sammle_kandidaten(netz, bekannte_ids: set, max_kandidaten: int = MAX_KANDIDA
                 protokoll.append(f"{e['imageid']}: Farbentwicklung fehlgeschlagen ({fehler})")
                 continue
         try:
-            grund = farbe.pruefe_werte(farbe.bildwerte(daten, ausfuehren))
+            werte = farbe.bildwerte(daten, ausfuehren)
+            grund = farbe.pruefe_werte(werte)
+            if not grund:
+                daten = farbe.veredle(daten, ausfuehren, farbe.LOOK_STARK if entwickelt else farbe.LOOK_MILD)
         except farbe.FarbFehler as fehler:
-            grund = f"Bildwerte nicht messbar ({fehler})"
+            grund = f"Bild nicht messbar oder nicht veredelbar ({fehler})"
         if grund:
             protokoll.append(f"{e['imageid']}: abgelehnt, {grund}")
             continue
@@ -203,7 +224,7 @@ def sammle_kandidaten(netz, bekannte_ids: set, max_kandidaten: int = MAX_KANDIDA
             id=e["id"], imageid=e["imageid"], sol=int(e["sol"]), kamera=e["instrument"],
             url=e["https_url"], aufgenommen=e.get("date_taken") or "",
             credit=e.get("image_credit") or "NASA/JPL-Caltech",
-            breite=breite, hoehe=hoehe, groesse=len(daten), daten=daten, entwickelt=entwickelt,
+            breite=breite, hoehe=hoehe, groesse=len(daten), daten=daten, entwickelt=entwickelt, werte=werte,
         ))
     entwickelte = sum(1 for k in kandidaten if k.entwickelt)
     protokoll.append(f"{len(kandidaten)} Kandidaten nach Prüfung von {downloads} Bildern, "

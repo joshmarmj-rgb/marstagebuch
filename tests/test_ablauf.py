@@ -84,6 +84,7 @@ class AblaufTest(unittest.TestCase):
         self.assertEqual(code, 0)
         text = self.gelesen()
         self.assertIn("Probelauf", text)
+        self.assertIn("ohne Benotung (kein ANTHROPIC_API_KEY gesetzt)", text)
         self.assertIn("BILD0001.JPG", text)
         self.assertIn("Marstag 5110.", text)
         self.assertIn("#Marstagebuch", text)
@@ -103,16 +104,58 @@ class AblaufTest(unittest.TestCase):
 
     def test_probelauf_mit_claude(self):
         netz = umgebung_bauen()
-        claude = FakeClaude({"bild": 4, "begruendung": "Schöner Himmel.", "musik": "a.mp3", "text":
-                             "Der Himmel ist heute hell und leer. Ich habe lange hingeschaut und nichts vermisst. "
-                             "Unter mir Staub, über mir Staub, dazwischen ich. Es ist ein ehrlicher Ort."})
-        marstagebuch.fuehre_aus(self.einst(), self.dienste(netz, claude))
+        # Benotung: Kandidatenreihenfolge BILD0001 (MAST_LEFT), BILD0003 (MAST_RIGHT), BILD0002 (MAHLI), BILD0004 (MAHLI)
+        noten = {"noten": [{"bild": 1, "note": 6, "grund": "flach"}, {"bild": 2, "note": 9, "grund": "Klippe"},
+                           {"bild": 3, "note": 8, "grund": "Struktur"}, {"bild": 4, "note": 3, "grund": "unscharf"}]}
+        # Zum Schreiben bekommt Claude nur die Top-Bilder: Bild 1 = BILD0003, Bild 2 = BILD0002
+        text_antwort = {"bild": 2, "begruendung": "Schöne Struktur.", "musik": "a.mp3", "text":
+                        "Der Himmel ist heute hell und leer. Ich habe lange hingeschaut und nichts vermisst. "
+                        "Unter mir Staub, über mir Staub, dazwischen ich. Es ist ein ehrlicher Ort."}
+        claude = FakeClaude(antworten=[noten, text_antwort])
+        werkzeug = werkzeug_attrappe()
+        marstagebuch.fuehre_aus(self.einst(), self.dienste(netz, claude, werkzeug))
         text = self.gelesen()
         self.assertIn("Claude (claude-haiku-5-5)", text)
-        self.assertIn("Schöner Himmel.", text)
+        self.assertIn("Schöne Struktur.", text)
         self.assertIn("**Bild:** Marstag 5110, MAHLI", text)
         self.assertIn("/MSSS", text)
         self.assertIn("a.mp3 (Stiller Morgen – A) – Claude", text)
+        self.assertIn("Benotung: Claude (claude-haiku-5-5), Mindestnote 7.", text)
+        self.assertIn("Beste Note 9, 2 Bilder ab Note 7.", text)
+        self.assertIn("**Note 9** – Klippe –", text)
+        self.assertTrue(text.index("**Note 9**") < text.index("**Note 8**") < text.index("**Note 6**"))
+        self.assertEqual(len(claude.aufrufe), 2)
+        bilder_zum_schreiben = [b for b in claude.aufrufe[1]["messages"][0]["content"] if b["type"] == "image"]
+        self.assertEqual(len(bilder_zum_schreiben), 2)
+        self.assertEqual(sum("scale=640:-2" in " ".join(b) for b in werkzeug.befehle("ffmpeg")), 4)   # vier Vorschauen
+
+    def test_kein_bild_gut_genug_postet_nichts(self):
+        netz = umgebung_bauen()
+        noten = {"noten": [{"bild": i, "note": 5, "grund": "mittel"} for i in range(1, 5)]}
+        claude = FakeClaude(antworten=[noten, {"bild": 1, "text": "x", "begruendung": "", "musik": ""}])
+        code = marstagebuch.fuehre_aus(self.einst(modus="live"), self.dienste(netz, claude))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.instagram_posts(netz), [])
+        self.assertFalse((self.ordner / "gepostet.json").exists())
+        self.assertEqual([p for p in netz.posts if "api.github.com" in p[0]], [])     # kein Issue
+        text = self.gelesen()
+        self.assertIn("kein Bild gut genug", text)
+        self.assertIn("Mindestnote 7", text)
+        self.assertEqual(len(claude.aufrufe), 1)                                    # kein Text geschrieben
+
+    def test_mindestnote_aus_umgebung(self):
+        netz = umgebung_bauen()
+        noten = {"noten": [{"bild": i, "note": 5, "grund": "mittel"} for i in range(1, 5)]}
+        claude = FakeClaude(antworten=[noten, {"bild": 1, "begruendung": "", "musik": "", "text":
+                                               "Der Himmel ist heute hell und leer. Ich habe lange hingeschaut und nichts vermisst. "
+                                               "Unter mir Staub, über mir Staub, dazwischen ich. Es ist ein ehrlicher Ort."}])
+        code = marstagebuch.fuehre_aus(self.einst(mindestnote=5), self.dienste(netz, claude))
+        self.assertEqual(code, 0)
+        self.assertIn("Probelauf", self.gelesen())
+        self.assertEqual(marstagebuch._ganzzahl("8", 7, 1, 10), 8)
+        self.assertEqual(marstagebuch._ganzzahl("quatsch", 7, 1, 10), 7)
+        self.assertEqual(marstagebuch._ganzzahl("99", 7, 1, 10), 10)
+        self.assertEqual(marstagebuch._ganzzahl(None, 7, 1, 10), 7)
 
     def test_rohbild_wird_entwickelt(self):
         netz = umgebung_bauen(anzahl_bilder=1)
@@ -303,7 +346,7 @@ class AblaufTest(unittest.TestCase):
 
     def test_ffmpeg_fehler_erklaert(self):
         netz = umgebung_bauen()
-        code = marstagebuch.fuehre_aus(self.einst(), self.dienste(netz, werkzeug=werkzeug_attrappe(ffmpeg_code=1)))
+        code = marstagebuch.fuehre_aus(self.einst(), self.dienste(netz, werkzeug=werkzeug_attrappe(ffmpeg_code=1, ffmpeg_fehler_bei=".mp4")))
         self.assertEqual(code, 1)
         issues = [p for p in netz.posts if "api.github.com" in p[0]]
         self.assertEqual(issues[0][1]["title"], "Marstagebuch: Video konnte nicht erzeugt werden")
