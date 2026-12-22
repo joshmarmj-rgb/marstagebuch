@@ -404,8 +404,8 @@ Variablen nur für das Fenster, in dem du gerade arbeitest, z. B.
 Falls `.venv` fehlt: `python -m venv .venv` und dann
 `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 
-Für den Probelauf auf dem PC muss **ffmpeg** installiert sein (auf GitHub ist
-es schon da). Am einfachsten in der Eingabeaufforderung:
+Für den Probelauf auf dem PC muss **ffmpeg** installiert sein (auf GitHub
+installiert der Workflow es bei jedem Lauf selbst). Am einfachsten in der Eingabeaufforderung:
 `winget install Gyan.FFmpeg`, danach das Fenster neu öffnen. Das fertige Video
 liegt dann im Ordner `ausgabe/`.
 
@@ -413,8 +413,9 @@ liegt dann im Ordner `ausgabe/`.
 
 ## Kosten
 
-- GitHub Actions: Ein Lauf dauert ein bis drei Minuten, einmal täglich (der
-  zweite geplante Lauf endet sofort). Für öffentliche Repositories ist das
+- GitHub Actions: Ein Lauf dauert zwei bis vier Minuten, einmal täglich (der
+  zweite geplante Lauf endet sofort); etwa eine Minute davon ist die
+  Installation von ffmpeg. Für öffentliche Repositories ist das
   kostenlos und ohne Minutenbegrenzung.
 - Claude: etwa acht Bilder plus Text, Modell claude-haiku-5-5. Das sind rund
   25 000 Eingabe-Token am Tag, also unter 0,3 Cent täglich.

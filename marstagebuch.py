@@ -243,7 +243,7 @@ def lauf(einst: Einstellungen, dienste: Dienste) -> int:
 
     # --- Schritt 1: Fotos
     if not video.ffmpeg_vorhanden():
-        raise Abbruch("ffmpeg fehlt. Auf GitHub ist es vorinstalliert; lokal bitte ffmpeg installieren.")
+        raise Abbruch("ffmpeg fehlt. Der GitHub-Workflow installiert es selbst; lokal bitte ffmpeg installieren.")
     kandidaten, protokoll = nasa.sammle_kandidaten(dienste.netz, bekannte_ids(verlauf),
                                                    ausfuehren=dienste.ausfuehren or subprocess.run)
     meldungen += protokoll

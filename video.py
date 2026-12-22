@@ -123,7 +123,7 @@ def erzeuge_reel(foto_daten: bytes, breite: int, hoehe: int, ausgabe: Path,
                  ausfuehren=subprocess.run, arbeitsordner: Path | None = None) -> Path:
     """Schreibt das Foto auf die Platte, ruft ffmpeg und gibt den Pfad des Reels zurück."""
     if not ffmpeg_vorhanden():
-        raise VideoFehler("ffmpeg ist nicht installiert. Auf GitHub ist es vorhanden; lokal bitte ffmpeg installieren.")
+        raise VideoFehler("ffmpeg ist nicht installiert. Der GitHub-Workflow installiert es selbst; lokal bitte ffmpeg installieren.")
     ausgabe.parent.mkdir(parents=True, exist_ok=True)
     ordner = arbeitsordner or ausgabe.parent
     foto = ordner / (ausgabe.stem + ".jpg")

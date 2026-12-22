@@ -37,8 +37,14 @@ jobs:
       - name: Abhängigkeiten installieren
         run: pip install -r requirements.txt
 
-      - name: ffmpeg prüfen
-        run: ffmpeg -version | head -1
+      - name: ffmpeg bereitstellen
+        run: |
+          if ! command -v ffmpeg > /dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+          fi
+          ffmpeg -version > /dev/null
+          ffmpeg -version | head -1
 
       - name: Marstagebuch ausführen
         env:
