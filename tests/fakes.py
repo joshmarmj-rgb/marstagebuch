@@ -7,11 +7,17 @@ import urllib.parse
 from netz import NetzFehler
 
 
-def baue_jpeg(breite: int, hoehe: int, auffuellen: int = 0) -> bytes:
-    """Baut eine minimale JPEG-Datei mit echtem Bildkopf (SOF0), ohne Bilddaten."""
+def baue_jpeg(breite: int, hoehe: int, auffuellen: int = 0, kanaele: int = 3) -> bytes:
+    """Baut eine minimale JPEG-Datei mit echtem Bildkopf (SOF0), ohne Bilddaten.
+
+    kanaele 3 = Farbe, 1 = Graustufen (wie die Mastcam-Rohbilder)."""
     app0 = b"\xff\xe0" + (16).to_bytes(2, "big") + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-    sof0 = (b"\xff\xc0" + (17).to_bytes(2, "big") + b"\x08" + hoehe.to_bytes(2, "big")
-            + breite.to_bytes(2, "big") + b"\x03" + b"\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+    if kanaele == 3:
+        komponenten = b"\x03" + b"\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    else:
+        komponenten = b"\x01" + b"\x01\x11\x00"
+    sof0 = (b"\xff\xc0" + (8 + len(komponenten)).to_bytes(2, "big") + b"\x08" + hoehe.to_bytes(2, "big")
+            + breite.to_bytes(2, "big") + komponenten)
     return b"\xff\xd8" + app0 + sof0 + b"\x00" * auffuellen + b"\xff\xd9"
 
 
@@ -172,17 +178,39 @@ class FakeAusfuehren:
         return [a["befehl"] for a in self.aufrufe if a["befehl"] and a["befehl"][0] == programm]
 
 
-def werkzeug_attrappe(audio_dauer: float = 20.0, ffmpeg_code: int = 0, git_fehler_bei: str | None = None) -> FakeAusfuehren:
-    """Tut so, als gäbe es ffmpeg, ffprobe, git und gh: ffmpeg schreibt die Ausgabedatei,
-    ffprobe meldet eine Dauer, git und gh gelingen (außer git_fehler_bei nennt einen Unterbefehl)."""
+GUTE_BILDWERTE = {"SATAVG": 20.0, "YAVG": 130.0, "YHIGH": 160.0}
+
+
+def werkzeug_attrappe(audio_dauer: float = 20.0, ffmpeg_code: int = 0, git_fehler_bei: str | None = None,
+                      bildwerte=None) -> FakeAusfuehren:
+    """Tut so, als gäbe es ffmpeg, ffprobe, git und gh: ffmpeg schreibt die Ausgabedatei
+    (Video, Bayer-Raster oder entwickeltes Farbbild) oder liefert Bildwerte (signalstats),
+    ffprobe meldet eine Dauer, git und gh gelingen (außer git_fehler_bei nennt einen Unterbefehl).
+    bildwerte: dict oder Funktion(eingabedatei) -> dict mit SATAVG/YAVG/YHIGH; Standard: gutes Bild."""
     def handler(befehl, kwargs):
         if befehl[0] == "ffprobe":
             return Ergebnis(0, "", json.dumps({"format": {"duration": str(audio_dauer)}}))
         if befehl[0] == "ffmpeg":
-            if ffmpeg_code == 0:
-                with open(befehl[-1], "wb") as datei:
-                    datei.write(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2000)
-            return Ergebnis(ffmpeg_code, "ffmpeg: Testfehler" if ffmpeg_code else "")
+            text = " ".join(befehl)
+            if "signalstats" in text:
+                eingabe = befehl[befehl.index("-i") + 1]
+                extra = bildwerte(eingabe) if callable(bildwerte) else (bildwerte or {})
+                werte = {**GUTE_BILDWERTE, **extra}
+                return Ergebnis(0, "", "frame:0    pts:0       pts_time:0\n"
+                                + "".join(f"lavfi.signalstats.{k}={v}\n" for k, v in werte.items()))
+            if ffmpeg_code:
+                return Ergebnis(ffmpeg_code, "ffmpeg: Testfehler")
+            ausgabe = befehl[-1]
+            if "-pix_fmt gray" in text:
+                inhalt = b"\x80" * 64                                  # Bayer-Raster
+            elif "bayer_rggb8" in text:
+                breite, hoehe = befehl[befehl.index("-s") + 1].split("x")
+                inhalt = baue_jpeg(int(breite), int(hoehe))           # entwickeltes Farbbild
+            else:
+                inhalt = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2000   # Video
+            with open(ausgabe, "wb") as datei:
+                datei.write(inhalt)
+            return Ergebnis(0)
         if befehl[0] == "git":
             unter = befehl[3] if len(befehl) > 3 and befehl[1] == "-C" else befehl[1]
             if git_fehler_bei and unter == git_fehler_bei:

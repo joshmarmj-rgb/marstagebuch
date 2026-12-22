@@ -5,29 +5,35 @@ Quelle ist der inoffizielle Rohbild-Feed der NASA (mars.nasa.gov). Geprüft am
 https_url, is_thumbnail, date_taken, image_credit und extended.sample_type
 ("thumbnail", "subframe" oder "full"). Eine Seite hat 100 Einträge, sortiert
 nach Marstag absteigend; Thumbnails machen oft die Mehrheit aus.
+
+Nur Farbkameras: die beiden Mastcams und die Armkamera MAHLI. Die Mastcam-
+Rohbilder kommen als Graustufen mit Bayer-Raster und werden in farbe.py zu
+Farbbildern entwickelt; die Navigationskameras sind echt schwarz-weiß und bleiben weg.
 """
 from __future__ import annotations
 
-import struct
+import subprocess
 from dataclasses import dataclass, field
+
+import farbe
+from jpeg import jpeg_kanaele, jpeg_masse
 
 FEED_URL = "https://mars.nasa.gov/api/v1/raw_image_items/"
 
-ERLAUBTE_KAMERAS = ("MAST_LEFT", "MAST_RIGHT", "NAV_LEFT_B", "NAV_RIGHT_B", "MAHLI")
+ERLAUBTE_KAMERAS = ("MAST_LEFT", "MAST_RIGHT", "MAHLI")
 KAMERA_NAMEN = {
-    "MAST_LEFT": "Mastcam links (Farbkamera am Mast)",
-    "MAST_RIGHT": "Mastcam rechts (Farbkamera am Mast)",
-    "NAV_LEFT_B": "Navigationskamera links (schwarz-weiß)",
-    "NAV_RIGHT_B": "Navigationskamera rechts (schwarz-weiß)",
-    "MAHLI": "MAHLI (Kamera am Roboterarm)",
+    "MAST_LEFT": "Mastcam links (Farbkamera am Mast, Weitwinkel)",
+    "MAST_RIGHT": "Mastcam rechts (Farbkamera am Mast, Tele)",
+    "MAHLI": "MAHLI (Farbkamera am Roboterarm, Nahaufnahmen)",
 }
 
-MIN_BREITE = 800                    # Pixel
+MIN_BREITE = 1100                   # Pixel; volle Mastcam-Bilder sind 1648×1200, Teilbilder ab 1152
+MIN_HOEHE = 1000
 MAX_BYTES = 8 * 1024 * 1024         # 8 MB
 # Das Foto landet vollständig in einem 9:16-Video; die Ränder werden gefüllt.
 # Darum sind alle gängigen Formate erlaubt, nur extreme Streifen nicht.
 MIN_VERHAELTNIS = 1 / 2             # Hochformat bis 1:2
-MAX_VERHAELTNIS = 2.2               # Querformat bis 2.2:1 (Navcam-Teilbilder sind 2:1)
+MAX_VERHAELTNIS = 2.2               # Querformat bis 2.2:1
 MARSTAGE = 3                        # die letzten drei Marstage
 MAX_KANDIDATEN = 8
 MAX_SEITEN = 12                     # höchstens 1200 Einträge je Lauf
@@ -47,13 +53,15 @@ class Foto:
     hoehe: int = 0
     groesse: int = 0
     daten: bytes = field(default=b"", repr=False)
+    entwickelt: bool = False        # Farbe aus dem Bayer-Raster des Rohbilds gerechnet (farbe.py)
 
     @property
     def kamera_name(self) -> str:
         return KAMERA_NAMEN.get(self.kamera, self.kamera)
 
     def kurz(self) -> str:
-        return f"Marstag {self.sol}, {self.kamera_name}, {self.breite}×{self.hoehe} Pixel"
+        zusatz = ", Farbe aus Rohdaten entwickelt" if self.entwickelt else ""
+        return f"Marstag {self.sol}, {self.kamera_name}, {self.breite}×{self.hoehe} Pixel{zusatz}"
 
 
 class KeineFotos(Exception):
@@ -61,41 +69,6 @@ class KeineFotos(Exception):
 
 
 # ------------------------------------------------------------------ Bilddatei
-_SOF_MARKER = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
-
-
-def jpeg_masse(daten: bytes) -> tuple[int, int] | None:
-    """Liest Breite und Höhe direkt aus der JPEG-Datei (ohne Zusatzpaket).
-
-    Gibt None zurück, wenn die Datei kein JPEG ist oder kein Bildkopf gefunden wird.
-    """
-    if len(daten) < 4 or daten[:2] != b"\xff\xd8":
-        return None
-    pos = 2
-    while pos + 4 <= len(daten):
-        if daten[pos] != 0xFF:
-            return None
-        marker = daten[pos + 1]
-        if marker == 0xFF:              # Füllbyte
-            pos += 1
-            continue
-        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:   # Marker ohne Länge
-            pos += 2
-            continue
-        if marker == 0xD9 or marker == 0xDA:                   # Ende bzw. Bilddaten
-            return None
-        if pos + 4 > len(daten):
-            return None
-        laenge = struct.unpack(">H", daten[pos + 2:pos + 4])[0]
-        if marker in _SOF_MARKER:
-            if pos + 9 > len(daten):
-                return None
-            hoehe, breite = struct.unpack(">HH", daten[pos + 5:pos + 9])
-            return breite, hoehe
-        pos += 2 + laenge
-    return None
-
-
 def pruefe_bild(daten: bytes, inhaltstyp: str = "") -> str | None:
     """Prüft die heruntergeladene Bilddatei. Gibt den Ablehnungsgrund zurück oder None."""
     if len(daten) > MAX_BYTES:
@@ -106,8 +79,8 @@ def pruefe_bild(daten: bytes, inhaltstyp: str = "") -> str | None:
     breite, hoehe = masse
     if breite < MIN_BREITE:
         return f"zu schmal ({breite} Pixel)"
-    if hoehe == 0:
-        return "Höhe 0"
+    if hoehe < MIN_HOEHE:
+        return f"zu niedrig ({hoehe} Pixel)"
     verhaeltnis = breite / hoehe
     if verhaeltnis < MIN_VERHAELTNIS or verhaeltnis > MAX_VERHAELTNIS:
         return f"Seitenverhältnis {verhaeltnis:.2f} passt nicht ({breite}×{hoehe})"
@@ -161,7 +134,7 @@ def lies_eintraege(netz, bekannte_ids: set, max_seiten: int = MAX_SEITEN) -> lis
 
 def ordne_abwechselnd(eintraege: list[dict]) -> list[dict]:
     """Sortiert nach Marstag (neu zuerst) und wechselt die Kameras ab, damit
-    nicht acht fast gleiche Navigationsbilder zusammenkommen."""
+    nicht acht fast gleiche Bilder derselben Aufnahmereihe zusammenkommen."""
     def schluessel(e):
         erweitert = e.get("extended") or {}
         return (-int(e.get("sol", 0)), erweitert.get("sample_type") != "full", e.get("date_taken") or "")
@@ -180,8 +153,11 @@ def ordne_abwechselnd(eintraege: list[dict]) -> list[dict]:
 
 
 def sammle_kandidaten(netz, bekannte_ids: set, max_kandidaten: int = MAX_KANDIDATEN,
-                      max_downloads: int = MAX_DOWNLOADS) -> tuple[list[Foto], list[str]]:
-    """Gibt bis zu acht geprüfte Fotos der letzten drei Marstage zurück und ein Protokoll."""
+                      max_downloads: int = MAX_DOWNLOADS, ausfuehren=None) -> tuple[list[Foto], list[str]]:
+    """Gibt bis zu acht geprüfte Farbfotos der letzten drei Marstage zurück und ein Protokoll.
+
+    Mastcam-Rohbilder werden dabei entwickelt; jedes Bild wird vermessen (farbe.py)."""
+    ausfuehren = ausfuehren or subprocess.run
     protokoll: list[str] = []
     eintraege = ordne_abwechselnd(lies_eintraege(netz, bekannte_ids))
     protokoll.append(f"{len(eintraege)} Einträge im Feed passen zu Kamera und Marstag.")
@@ -205,11 +181,31 @@ def sammle_kandidaten(netz, bekannte_ids: set, max_kandidaten: int = MAX_KANDIDA
             protokoll.append(f"{e['imageid']}: abgelehnt, {grund}")
             continue
         breite, hoehe = jpeg_masse(daten)
+        entwickelt = False
+        if (jpeg_kanaele(daten) or 3) == 1:
+            if not e["instrument"].startswith("MAST"):
+                protokoll.append(f"{e['imageid']}: abgelehnt, Schwarz-Weiß-Hilfsbild")
+                continue
+            try:
+                daten = farbe.entwickle(daten, breite, hoehe, ausfuehren)
+                entwickelt = True
+            except farbe.FarbFehler as fehler:
+                protokoll.append(f"{e['imageid']}: Farbentwicklung fehlgeschlagen ({fehler})")
+                continue
+        try:
+            grund = farbe.pruefe_werte(farbe.bildwerte(daten, ausfuehren))
+        except farbe.FarbFehler as fehler:
+            grund = f"Bildwerte nicht messbar ({fehler})"
+        if grund:
+            protokoll.append(f"{e['imageid']}: abgelehnt, {grund}")
+            continue
         kandidaten.append(Foto(
             id=e["id"], imageid=e["imageid"], sol=int(e["sol"]), kamera=e["instrument"],
             url=e["https_url"], aufgenommen=e.get("date_taken") or "",
             credit=e.get("image_credit") or "NASA/JPL-Caltech",
-            breite=breite, hoehe=hoehe, groesse=len(daten), daten=daten,
+            breite=breite, hoehe=hoehe, groesse=len(daten), daten=daten, entwickelt=entwickelt,
         ))
-    protokoll.append(f"{len(kandidaten)} Kandidaten nach Prüfung von {downloads} Bildern.")
+    entwickelte = sum(1 for k in kandidaten if k.entwickelt)
+    protokoll.append(f"{len(kandidaten)} Kandidaten nach Prüfung von {downloads} Bildern, "
+                     f"davon {entwickelte} aus Rohdaten entwickelt.")
     return kandidaten, protokoll

@@ -15,8 +15,13 @@ Jeden Tag gegen 18 Uhr deutscher Zeit läuft es auf den Rechnern von GitHub
 (kostenlos, „GitHub Actions“):
 
 1. Es holt die neuesten Rohfotos des Mars-Rovers Curiosity bei der NASA,
-   lässt Vorschaubilder und ungeeignete Kameras weg und prüft Größe und Format.
-2. Claude (ein KI-Modell) bekommt bis zu acht Fotos, wählt das schönste,
+   nur von den Farbkameras (beide Mastcams, Armkamera MAHLI), lässt
+   Vorschaubilder und kleine Bilder weg und prüft Größe und Format. Die
+   Mastcam-Rohbilder kommen von der NASA als graue Sensordaten mit
+   Rastermuster; das Programm rechnet daraus mit ffmpeg das Farbbild
+   („aus Rohdaten entwickelt“, siehe unten). Graue Kalibrierbilder, fast
+   schwarze Bilder und Vignetten werden automatisch aussortiert.
+2. Claude (ein KI-Modell) bekommt bis zu acht Farbfotos, wählt das schönste,
    schreibt einen kurzen Text in der Ich-Form von Curiosity und sucht ein
    Musikstück aus dem Ordner `musik/` aus, das zur Stimmung passt.
 3. Aus dem Foto baut es mit ffmpeg ein **Reel**: 12 Sekunden, Hochformat
@@ -236,6 +241,24 @@ schon ein Beitrag erschienen ist.
 
 ---
 
+## Farbe aus Rohdaten
+
+Die beiden Mastcam-Kameras sind Farbkameras, aber der öffentliche NASA-Feed
+liefert von ihnen seit Jahren fast nur die rohen Sensordaten: ein graues Bild,
+in dem jeder Bildpunkt nur Rot, Grün oder Blau kennt (das „Bayer-Raster“, man
+sieht es als feines Karomuster). Die fertig entwickelten Farbbilder gibt die
+NASA nur noch selten und klein heraus. Das Programm entwickelt die Rohbilder
+darum selbst, so wie es Hobby-Astronomen auch machen: ffmpeg setzt aus dem
+Raster das Farbbild zusammen und glättet die Rasterfarben. Die Farben sind
+echt (Mars kommt orange-braun, der Himmel hell beige), aber es ist unsere
+Entwicklung, keine von der NASA. Darum steht unter solchen Beiträgen
+„Bild: Courtesy NASA/JPL-Caltech/MSSS, Farbe aus Rohdaten entwickelt“.
+
+Die Armkamera MAHLI liefert fertige Farbbilder; die Navigationskameras sind
+echt schwarz-weiß und werden nicht mehr verwendet.
+
+---
+
 ## Musik
 
 Im Ordner `musik/` liegen die Musikstücke und die Datei `lizenzen.txt`. Es
@@ -341,7 +364,9 @@ Programm erkennt ihn am nächsten Tag bei Instagram wieder.
 | Datei | Inhalt |
 |-------|--------|
 | `marstagebuch.py` | Der Ablauf: holt, wählt, baut, postet, meldet |
-| `nasa.py` | Schritt 1: Fotos holen und prüfen |
+| `nasa.py` | Schritt 1: Fotos holen und prüfen (nur Farbkameras, mindestens 1100 Pixel breit) |
+| `farbe.py` | Mastcam-Rohbilder zu Farbbildern entwickeln; Bilder vermessen und flaue aussortieren |
+| `jpeg.py` | Liest Größe und Farbkanäle aus einer JPEG-Datei |
 | `texter.py` | Schritt 2: Claude fragen, Regeln prüfen, Ersatztexte, Bildunterschrift |
 | `musik.py` | Musik und Lizenzen lesen, Wiederholungen vermeiden |
 | `video.py` | Schritt 3: das Reel mit ffmpeg bauen (Zoom, Ränder, Musik, Wind) |
@@ -354,7 +379,7 @@ Programm erkennt ihn am nächsten Tag bei Instagram wieder.
 | `musik/` | Musikstücke, `lizenzen.txt`, `wind.wav` |
 | `gepostet.json` | Verlauf aller Beiträge (schreibt der Lauf selbst) |
 | `token.json` | Nur Datumsangaben zum Token (schreibt der Lauf selbst) |
-| `tests/` | 119 Tests ohne Internet, ffmpeg und git |
+| `tests/` | 132 Tests ohne Internet, ffmpeg und git |
 | `.github/workflows/marstagebuch.yml` | Der Zeitplan für GitHub |
 | `.github/workflows/tests.yml` | Lässt die Tests bei jeder Änderung auf `main` laufen |
 | `ausgabe/` | Entsteht beim Lauf: das fertige Video (wird nicht ins Repository übernommen) |
@@ -393,6 +418,8 @@ liegt dann im Ordner `ausgabe/`.
   kostenlos und ohne Minutenbegrenzung.
 - Claude: etwa acht Bilder plus Text, Modell claude-haiku-5-5. Das sind rund
   25 000 Eingabe-Token am Tag, also unter 0,3 Cent täglich.
+- Das Entwickeln und Vermessen der Bilder kostet nichts; es läuft mit ffmpeg
+  auf dem GitHub-Rechner (unter einer Sekunde je Bild).
 - Instagram und NASA: kostenlos.
 
 ---

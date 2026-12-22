@@ -19,7 +19,7 @@ def umgebung_bauen(anzahl_bilder=4, heutiger_beitrag=False):
     netz = FakeNetz()
     eintraege = []
     for i in range(1, anzahl_bilder + 1):
-        kamera = ["MAST_LEFT", "NAV_RIGHT_B", "MAHLI", "MAST_RIGHT"][(i - 1) % 4]
+        kamera = ["MAST_LEFT", "MAHLI", "MAST_RIGHT", "MAHLI"][(i - 1) % 4]
         e = feed_eintrag(i, 5110, kamera)
         eintraege.append(e)
         netz.bilder[e["https_url"]] = baue_jpeg(1648, 1200)
@@ -97,7 +97,7 @@ class AblaufTest(unittest.TestCase):
         self.assertEqual(werkzeug.befehle("git"), [])            # nichts abgelegt
         self.assertFalse((self.ordner / "gepostet.json").exists())
         self.assertTrue((self.ordner / "token.json").exists())
-        ffmpeg = " ".join(werkzeug.befehle("ffmpeg")[0])
+        ffmpeg = " ".join(werkzeug.befehle("ffmpeg")[-1])   # der letzte Lauf baut das Reel
         self.assertIn(str(self.musik / "a.mp3"), ffmpeg)
         self.assertIn(str(self.musik / "wind.wav"), ffmpeg)
 
@@ -113,6 +113,18 @@ class AblaufTest(unittest.TestCase):
         self.assertIn("**Bild:** Marstag 5110, MAHLI", text)
         self.assertIn("/MSSS", text)
         self.assertIn("a.mp3 (Stiller Morgen – A) – Claude", text)
+
+    def test_rohbild_wird_entwickelt(self):
+        netz = umgebung_bauen(anzahl_bilder=1)
+        url = list(netz.bilder)[0]
+        netz.bilder[url] = baue_jpeg(1648, 1200, kanaele=1)             # Mastcam-Rohbild, Graustufen
+        werkzeug = werkzeug_attrappe()
+        marstagebuch.fuehre_aus(self.einst(), self.dienste(netz, werkzeug=werkzeug))
+        text = self.gelesen()
+        self.assertIn("Farbe aus Rohdaten entwickelt", text)
+        self.assertIn("Bild: Courtesy NASA/JPL-Caltech/MSSS, Farbe aus Rohdaten entwickelt", text)
+        self.assertIn("davon 1 aus Rohdaten entwickelt", text)
+        self.assertTrue(any("bayer_rggb8" in " ".join(b) for b in werkzeug.befehle("ffmpeg")))
 
     def test_probelauf_ohne_token_geht_auch(self):
         netz = umgebung_bauen()
@@ -130,7 +142,7 @@ class AblaufTest(unittest.TestCase):
         text = self.gelesen()
         self.assertIn("keine Musik (kein lizenziertes Stück", text)
         self.assertNotIn("Wind: Perseverance", text)
-        self.assertIn("anullsrc", " ".join(werkzeug.befehle("ffmpeg")[0]))
+        self.assertIn("anullsrc", " ".join(werkzeug.befehle("ffmpeg")[-1]))
 
     def test_ohne_ffmpeg(self):
         video.ffmpeg_vorhanden = lambda: False
@@ -197,10 +209,10 @@ class AblaufTest(unittest.TestCase):
         morgen = JETZT + timedelta(days=1)
         marstagebuch.fuehre_aus(self.einst(modus="live", jetzt=morgen), self.dienste(netz2))
         posts = self.instagram_posts(netz2)
-        # Reihenfolge der Kandidaten: Kameras wechseln ab, BILD0001 ist schon vergeben
-        self.assertEqual(posts[0][1]["video_url"], RAW + "marstag-5110-2026-12-23-4.mp4")
+        # Reihenfolge der Kandidaten: Kameras wechseln ab (MAST_LEFT, MAST_RIGHT, MAHLI), BILD0001 ist vergeben
+        self.assertEqual(posts[0][1]["video_url"], RAW + "marstag-5110-2026-12-23-3.mp4")
         beitraege = self.verlauf()["beitraege"]
-        self.assertEqual([b["imageid"] for b in beitraege], ["BILD0001", "BILD0004"])
+        self.assertEqual([b["imageid"] for b in beitraege], ["BILD0001", "BILD0003"])
         self.assertNotEqual(beitraege[1]["musik"], erste_musik)
 
     def test_video_nicht_ladbar_dann_naechster_kandidat(self):
@@ -212,8 +224,8 @@ class AblaufTest(unittest.TestCase):
         self.assertEqual(code, 0)
         posts = self.instagram_posts(netz)
         self.assertEqual([p[0].rsplit("/", 1)[1] for p in posts], ["media", "media", "media_publish"])
-        self.assertIn("marstag-5110-2026-12-22-4.mp4", posts[1][1]["video_url"])
-        self.assertEqual(self.verlauf()["beitraege"][0]["imageid"], "BILD0004")
+        self.assertIn("marstag-5110-2026-12-22-3.mp4", posts[1][1]["video_url"])
+        self.assertEqual(self.verlauf()["beitraege"][0]["imageid"], "BILD0003")
         self.assertIn("Versuch 1", self.gelesen())
 
     def test_kein_video_ladbar_dann_issue(self):

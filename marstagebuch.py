@@ -242,7 +242,10 @@ def lauf(einst: Einstellungen, dienste: Dienste) -> int:
         raise Abbruch("MODUS ist „live“, aber das Secret INSTAGRAM_TOKEN fehlt.")
 
     # --- Schritt 1: Fotos
-    kandidaten, protokoll = nasa.sammle_kandidaten(dienste.netz, bekannte_ids(verlauf))
+    if not video.ffmpeg_vorhanden():
+        raise Abbruch("ffmpeg fehlt. Auf GitHub ist es vorinstalliert; lokal bitte ffmpeg installieren.")
+    kandidaten, protokoll = nasa.sammle_kandidaten(dienste.netz, bekannte_ids(verlauf),
+                                                   ausfuehren=dienste.ausfuehren or subprocess.run)
     meldungen += protokoll
     if not kandidaten:
         raise Abbruch("Die NASA hat in den letzten drei Marstagen kein brauchbares Foto geliefert. "
@@ -255,8 +258,6 @@ def lauf(einst: Einstellungen, dienste: Dienste) -> int:
     stuecke = musikmodul.verfuegbare_stuecke(musik_ordner)
     wind = musikmodul.wind(musik_ordner)
     meldungen.append(f"{len(stuecke)} lizenzierte Musikstücke, Marswind {'vorhanden' if wind else 'fehlt'}.")
-    if not video.ffmpeg_vorhanden():
-        raise Abbruch("ffmpeg fehlt. Auf GitHub ist es vorinstalliert; lokal bitte ffmpeg installieren.")
 
     ausgabe_ordner = einst.ordner / AUSGABE_ORDNER
     verbleibend = list(kandidaten)

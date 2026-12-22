@@ -46,7 +46,7 @@ Wahrheit: Beschreibe nur, was auf dem gewählten Bild wirklich zu sehen ist. Erf
 Erlaubte Fakten über dich, nur diese und nur wenn sie passen:
 - {chr(10).join('- ' + f for f in ERLAUBTE_FAKTEN).lstrip('- ')}
 
-Bildwahl: Bevorzuge Landschaft, Himmel, Horizont, deine Räder und deinen eigenen Schatten. Nimm keine Kalibrier- oder Testtafeln, keine unscharfen Bilder und keine fast schwarzen Bilder.
+Bildwahl: Alle Bilder sind Farbfotos deiner Mastcam-Kameras oder deiner Armkamera MAHLI. Bevorzuge Landschaft, Himmel, Horizont, Felsformationen, deine Räder und deinen eigenen Schatten. Nimm keine Kalibrier- oder Testtafeln, keine unscharfen, flauen oder fast einfarbigen Bilder und keine Bilder mit großen schwarzen Flächen.
 
 Wiederholung: Du bekommst deine letzten Einträge. Erzähle etwas Neues; wiederhole keine Pointen, Bilder oder Fakten daraus.
 
@@ -259,7 +259,8 @@ HASHTAGS = "#Mars #Curiosity #Weltraum #Marstagebuch"
 
 def bildnachweis(foto: Foto) -> str:
     zusatz = "/MSSS" if foto.kamera.startswith("MAST") or foto.kamera == "MAHLI" else ""
-    return f"Bild: Courtesy NASA/JPL-Caltech{zusatz}"
+    entwicklung = ", Farbe aus Rohdaten entwickelt" if foto.entwickelt else ""
+    return f"Bild: Courtesy NASA/JPL-Caltech{zusatz}{entwicklung}"
 
 
 WINDNACHWEIS = "Wind: Perseverance, NASA/JPL-Caltech"

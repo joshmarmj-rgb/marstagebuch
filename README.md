@@ -5,6 +5,9 @@ echtes neues Foto vom Mars als 12-Sekunden-Reel, dazu ein kurzer Text.
 Inoffizielles Fanprojekt; Bilder: NASA/JPL-Caltech (Mastcam und MAHLI
 zusätzlich MSSS), Marswind: Perseverance, NASA/JPL-Caltech.
 
+- Nur Farbkameras (Mastcam, MAHLI); die Mastcam-Rohbilder werden aus dem
+  Bayer-Raster selbst zu Farbbildern entwickelt (farbe.py), mindestens
+  1100 Pixel breit.
 - Läuft täglich gegen 18 Uhr deutscher Zeit über GitHub Actions.
 - Python mit genau einem Zusatzpaket (`anthropic`), dazu ffmpeg für das Video.
 - Musik aus `musik/`, nur mit Eintrag in `musik/lizenzen.txt`; darunter leise
