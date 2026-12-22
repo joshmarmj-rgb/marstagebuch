@@ -279,7 +279,7 @@ class BenotungTest(unittest.TestCase):
 
     def test_ohne_claude_nach_kontrast(self):
         bewertung = texter.bewerte(self.kandidaten, None, None, mindestnote=7)
-        self.assertEqual([f.id for f in bewertung.top], [2, 4, 3, 1])
+        self.assertEqual([f.id for f in bewertung.top], [2, 4, 1, 5])     # MAHLI (3) hinter alle Mastcam-Bilder, auch das kontrastarme (5)
         self.assertIn("kein ANTHROPIC_API_KEY", bewertung.quelle)
         self.assertEqual(bewertung.beste, 0)
 
@@ -287,7 +287,7 @@ class BenotungTest(unittest.TestCase):
         for client in (FakeClaude(fehler=RuntimeError("weg")), FakeClaude(roh="kein json"),
                        FakeClaude({"noten": []}), FakeClaude(self.noten, stop_reason="max_tokens")):
             bewertung = texter.bewerte(self.kandidaten, self.vorschauen, client, mindestnote=7)
-            self.assertEqual([f.id for f in bewertung.top], [2, 4, 3, 1])
+            self.assertEqual([f.id for f in bewertung.top], [2, 4, 1, 5])
             self.assertIn("ohne Benotung", bewertung.quelle)
 
     def test_keine_kandidaten(self):

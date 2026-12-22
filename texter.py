@@ -180,7 +180,7 @@ def vorauswahl(kandidaten: list[Foto], noten: list[Note], mindestnote: int, anza
 
 def bewerte(kandidaten: list[Foto], vorschauen: list[bytes] | None, client=None,
             mindestnote: int = MINDESTNOTE, anzahl: int = TOP_ANZAHL) -> Bewertung:
-    """Benotung durch Claude; ohne Claude (oder bei Fehlern) die kontrastreichsten Bilder ohne Note."""
+    """Benotung durch Claude; ohne Claude (oder bei Fehlern) Mastcam vor MAHLI, dann die kontrastreichsten, ohne Note."""
     if not kandidaten:
         return Bewertung([], [], "keine Kandidaten", mindestnote)
     if client is not None and vorschauen is not None:
@@ -193,7 +193,8 @@ def bewerte(kandidaten: list[Foto], vorschauen: list[bytes] | None, client=None,
             quelle = f"ohne Benotung ({grund}); Reihenfolge nach Kontrast"
     else:
         quelle = "ohne Benotung (kein ANTHROPIC_API_KEY gesetzt); Reihenfolge nach Kontrast"
-    geordnet = sorted(kandidaten, key=lambda f: -float(f.werte.get("kontrast", 0)))
+    # Ohne Noten: Landschaft (Mastcam) vor Nahaufnahme (MAHLI), dann der höhere Kontrast
+    geordnet = sorted(kandidaten, key=lambda f: (f.kamera == "MAHLI", -float(f.werte.get("kontrast", 0))))
     noten = [Note(i, 0, "") for i in range(1, len(kandidaten) + 1)]
     return Bewertung(geordnet[:anzahl], noten, quelle, mindestnote)
 

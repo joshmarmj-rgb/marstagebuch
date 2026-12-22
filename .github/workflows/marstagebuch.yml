@@ -25,6 +25,7 @@ concurrency:
 jobs:
   posten:
     runs-on: ubuntu-latest
+    timeout-minutes: 25          # sonst liefe ein hängender Lauf bis zu 6 Stunden
     steps:
       - name: Code holen
         uses: actions/checkout@v4
@@ -38,10 +39,18 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: ffmpeg bereitstellen
+        # Erst über apt (meist 15 s); hängt apt, nach 2 Minuten eine fertige
+        # Linux-Fassung von GitHub laden (BtbN/FFmpeg-Builds, ein Download).
         run: |
           if ! command -v ffmpeg > /dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+            if ! sudo timeout 120 sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null'; then
+              echo "apt hat nicht geklappt, lade eine fertige ffmpeg-Fassung"
+              curl -fsSL --retry 3 --max-time 300 -o /tmp/ffmpeg.tar.xz \
+                https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+              mkdir -p /tmp/ffmpeg
+              tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1
+              sudo install /tmp/ffmpeg/bin/ffmpeg /tmp/ffmpeg/bin/ffprobe /usr/local/bin/
+            fi
           fi
           ffmpeg -version > /dev/null
           ffmpeg -version | head -1
